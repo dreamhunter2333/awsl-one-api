@@ -1,85 +1,33 @@
-import { Context } from "hono"
+import { readObservedJson } from "./json-observer"
+import { normalizeUsage, OpenAIResponsesUsage } from "./usage-utils"
+import { readSse } from "./sse"
+import { drainResponse } from "./transport"
 
 export const checkoutUsageData = async (
-    saveUsage: (usage: Usage) => Promise<void>,
-    response: Response | OpenAIResponse,
-    _requestBody?: any,
+    tracker: UsageTracker,
+    response: Response,
 ): Promise<void> => {
-    try {
-        if (response instanceof Response) {
-            const contentType = response.headers.get("content-type") || ""
-            if (!contentType.includes("application/json")) {
-                return
-            }
-
-            const res = await response.clone().json<OpenAIResponse>()
-            if (!res.usage) return;
-            await saveUsage(res.usage)
-            return
-        }
-
-        const res = response
-        if (!res.usage) return;
-        await saveUsage(res.usage)
-    } catch (error) {
-        console.error("Error logging usage data:", error)
-    }
-}
-
-export const processStreamData = async (
-    lines: string[],
-    usageSaved: { value: boolean },
-    saveUsage: (usage: Usage) => Promise<void>
-): Promise<void> => {
-    if (usageSaved.value) return
-    const processedLines = lines
-        .map(line => line.trim())
-        .filter(line => line.length > 0 && line.startsWith('data:'))
-        .map(line => line.replace('data: ', '').trim())
-        .filter(line => line !== '[DONE]')
-
-    for (const jsonContent of processedLines) {
-        try {
-            const res = JSON.parse(jsonContent) as OpenAIResponse
-            if (!res.usage) continue
-            await saveUsage(res.usage)
-            usageSaved.value = true
-            break
-        } catch (e) {
-            console.error("Error parsing stream data:", e)
-        }
-    }
+    if (!response.headers.get("content-type")?.includes("application/json")) return drainResponse(response)
+    const res = await readObservedJson<{ usage?: OpenAIResponsesUsage; error?: unknown }>(response)
+    if (res.error) { tracker.fail(); return }
+    const usage = normalizeUsage(res.usage)
+    if (usage) await tracker.save(usage)
 }
 
 export const handleStreamResponse = async (
-    c: Context<HonoCustomType>,
-    streamForServer: ReadableStream<any> | undefined,
-    saveUsage: (usage: Usage) => Promise<void>
+    stream: ReadableStream<Uint8Array> | undefined,
+    tracker: UsageTracker
 ): Promise<void> => {
-    const reader = streamForServer?.getReader()
-    if (!reader) {
-        throw new Error("No reader found in response body")
-    }
-
-    const decoder = new TextDecoder('utf-8')
-    let buffer = ""
-    const usageSaved = { value: false }
-    while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value, { stream: true })
-        buffer += chunk
-
-        if (!chunk.includes('\n')) continue
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ""
-
-        await processStreamData(lines, usageSaved, saveUsage)
-    }
-
-    if (buffer.trim()) {
-        await processStreamData([buffer], usageSaved, saveUsage)
+    let usage: Usage | null = null
+    let completed = false
+    try {
+        completed = await readSse(stream, async event => {
+            if (event.type === "error" || event.error) tracker.fail()
+            const next = normalizeUsage(event.usage)
+            if (next) usage = next
+        })
+    } finally {
+        if (!completed) tracker.fail()
+        if (usage) await tracker.save(usage)
     }
 }

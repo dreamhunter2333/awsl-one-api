@@ -47,7 +47,6 @@ const channelTypes = [
   { value: 'azure-openai-image', label: 'Azure OpenAI Image' },
   { value: 'openai-image', label: 'OpenAI Image' },
   { value: 'claude', label: 'Claude' },
-  { value: 'claude-to-openai', label: 'Claude → OpenAI' },
   { value: 'openai-responses', label: 'OpenAI Responses' },
   { value: 'azure-openai-responses', label: 'Azure OpenAI Responses' },
 ]
@@ -163,6 +162,8 @@ export function Channels() {
         deployment: deployment as string,
       }))
       setMapperRows(rows)
+    } else {
+      setMapperRows([])
     }
     setView('form')
   }
@@ -206,8 +207,8 @@ export function Channels() {
         .map((row) => row.model.trim())
         .filter((model) => model.length > 0)
 
-      if (supported_models.length === 0) {
-        addToast('请至少填写一个支持模型', 'error')
+      if (supported_models.length === 0 && Object.keys(deployment_mapper).length === 0) {
+        addToast('请至少填写一个支持模型或部署映射', 'error')
         return
       }
 
@@ -593,6 +594,20 @@ export function Channels() {
                         />
                       </div>
                     )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="channel-priority">路由优先级</Label>
+                      <Input id="channel-priority" type="number" min={-1000} max={1000} step={1} placeholder="0"
+                        value={formData.priority ?? ''}
+                        onChange={(e) => setFormData({ ...formData, priority: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="channel-weight">同级路由权重</Label>
+                      <Input id="channel-weight" type="number" min={1} max={1000} step={1} placeholder="1"
+                        value={formData.weight ?? ''}
+                        onChange={(e) => setFormData({ ...formData, weight: e.target.value === '' ? undefined : Number(e.target.value) })} />
+                    </div>
                   </div>
                 </div>
               </CardContent>

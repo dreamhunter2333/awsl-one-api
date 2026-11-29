@@ -1,12 +1,16 @@
 name = "awsl-one-api"
 main = "src/index.ts"
 compatibility_date = "2025-04-28"
+compatibility_flags = ["enable_request_signal"]
 routes = [
 	{ pattern = "your-domain.com-here", custom_domain = true },
 ]
 
 [vars]
 ADMIN_TOKEN = "your-secure-admin-token-here"
+
+[triggers]
+crons = ["*/5 * * * *"]
 
 [assets]
 directory = "./public"

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -6,13 +6,13 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import { useToast } from '@/components/ui/use-toast'
-import { apiClient } from '@/api/client'
+import { ApiError, apiClient } from '@/api/client'
 import { AudioTestResponse, ImageTestResponse, TestResponse } from '@/types'
 import { Send, Clock, CheckCircle, XCircle, Copy, Download, History } from 'lucide-react'
 import { PageContainer } from '@/components/ui/page-container'
 import { cn, copyToClipboard } from '@/lib/utils'
 
-const requestTemplates: Record<string, any> = {
+const requestTemplates: Record<string, unknown> = {
   '/v1/chat/completions': {
     model: 'gpt-3.5-turbo',
     messages: [
@@ -84,19 +84,23 @@ export function ApiTest() {
     JSON.stringify(requestTemplates['/v1/chat/completions'], null, 2)
   )
   const [isLoading, setIsLoading] = useState(false)
-  const [response, setResponse] = useState<any>(null)
+  const [response, setResponse] = useState<TestResponse>(null)
+  const activeRequest = useRef<AbortController | null>(null)
+  const [firstChunk, setFirstChunk] = useState<number | null>(null)
+  const [cancelled, setCancelled] = useState(false)
   const [responseTime, setResponseTime] = useState<number>(0)
   const [statusCode, setStatusCode] = useState<number | null>(null)
   const [history, setHistory] = useState<TestHistoryItem[]>(loadHistory)
 
   const { addToast } = useToast()
+  useEffect(() => () => activeRequest.current?.abort(), [])
 
-  const isAudioResponse = (value: TestResponse | { error: string } | null): value is AudioTestResponse => {
-    return !!value && value.object === 'audio' && typeof value.url === 'string'
+  const isAudioResponse = (value: unknown): value is AudioTestResponse => {
+    return !!value && typeof value === 'object' && 'object' in value && 'url' in value && value.object === 'audio' && typeof value.url === 'string'
   }
 
-  const isImageResponse = (value: TestResponse | { error: string } | null): value is ImageTestResponse => {
-    return !!value && value.object === 'image' && typeof value.url === 'string'
+  const isImageResponse = (value: unknown): value is ImageTestResponse => {
+    return !!value && typeof value === 'object' && 'object' in value && 'url' in value && value.object === 'image' && typeof value.url === 'string'
   }
 
   useEffect(() => {
@@ -149,7 +153,7 @@ export function ApiTest() {
                 usage: response.usage,
               }
           : response
-        await copyToClipboard(JSON.stringify(payload, null, 2))
+        await copyToClipboard(typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2))
         addToast('已复制到剪贴板', 'success')
       } catch {
         addToast('复制失败', 'error')
@@ -165,7 +169,9 @@ export function ApiTest() {
       return
     }
 
-    let body: any
+    if (activeRequest.current) return
+
+    let body: unknown
     try {
       body = JSON.parse(requestBody)
     } catch {
@@ -173,39 +179,52 @@ export function ApiTest() {
       return
     }
 
+    const controller = new AbortController()
+    activeRequest.current = controller
     setIsLoading(true)
+    setCancelled(false)
     setResponse(null)
     setStatusCode(null)
+    setFirstChunk(null)
+    setResponseTime(0)
 
-    const startTime = Date.now()
+    const startTime = performance.now()
+    const elapsed = () => Math.round(performance.now() - startTime)
+    let receivedChunk = false
+    let status: number | null = null
 
     try {
-      const result = await apiClient.testApi(endpoint, apiToken, body)
-      const endTime = Date.now()
-      setResponseTime(endTime - startTime)
-      setResponse(result)
-      setStatusCode(200)
-      saveHistory({
-        endpoint,
-        requestBody,
-        statusCode: 200,
-        responseTime: endTime - startTime,
-        createdAt: Date.now(),
+      const result = await apiClient.testApi(endpoint, apiToken, body, {
+        signal: controller.signal,
+        onHeaders: (code) => {
+          status = code
+          setStatusCode(code)
+        },
+        onStream: (preview) => {
+          if (!receivedChunk) {
+            receivedChunk = true
+            setFirstChunk(elapsed())
+          }
+          setResponse(preview)
+        },
       })
-    } catch (error: any) {
-      const endTime = Date.now()
-      const nextStatusCode = error.status || 500
-      setResponseTime(endTime - startTime)
-      setStatusCode(nextStatusCode)
-      setResponse({ error: error.message })
-      saveHistory({
-        endpoint,
-        requestBody,
-        statusCode: nextStatusCode,
-        responseTime: endTime - startTime,
-        createdAt: Date.now(),
-      })
+      const responseTime = elapsed()
+      setResponseTime(responseTime)
+      setResponse(result.data)
+      saveHistory({ endpoint, requestBody, statusCode: result.status, responseTime, createdAt: Date.now() })
+    } catch (error) {
+      const responseTime = elapsed()
+      setResponseTime(responseTime)
+      if (controller.signal.aborted) {
+        setCancelled(true)
+        return
+      }
+      const code = error instanceof ApiError ? error.status : status
+      setStatusCode(code)
+      setResponse({ error: error instanceof Error ? error.message : '请求失败' })
+      if (code != null) saveHistory({ endpoint, requestBody, statusCode: code, responseTime, createdAt: Date.now() })
     } finally {
+      activeRequest.current = null
       setIsLoading(false)
     }
   }
@@ -280,6 +299,12 @@ export function ApiTest() {
                 )}
               </Button>
 
+              {isLoading && (
+                <Button type="button" variant="outline" className="w-full" onClick={() => activeRequest.current?.abort()}>
+                  取消请求
+                </Button>
+              )}
+
               {history.length > 0 && (
                 <div className="rounded-lg border bg-muted/20 p-3">
                   <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
@@ -295,7 +320,7 @@ export function ApiTest() {
                         className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left text-xs hover:bg-background"
                       >
                         <span className="truncate font-mono">{item.endpoint}</span>
-                        <span className={cn("font-mono", item.statusCode === 200 ? "text-success" : "text-destructive")}>
+                        <span className={cn("font-mono", item.statusCode >= 200 && item.statusCode < 300 ? "text-success" : "text-destructive")}>
                           {item.statusCode} · {item.responseTime}ms
                         </span>
                       </button>
@@ -318,14 +343,14 @@ export function ApiTest() {
                 <div className={cn(
                   "w-2 h-2 rounded-full",
                   !statusCode ? "bg-muted-foreground/30" :
-                  statusCode === 200 ? "bg-success" : "bg-destructive"
+                  statusCode >= 200 && statusCode < 300 ? "bg-success" : "bg-destructive"
                 )} />
                 <h3 className="font-semibold text-sm">响应</h3>
               </div>
               {statusCode && (
                 <div className="flex items-center gap-2">
-                  <Badge variant={statusCode === 200 ? 'success' : 'destructive'} className="text-xs">
-                    {statusCode === 200 ? (
+                  <Badge variant={statusCode >= 200 && statusCode < 300 ? 'success' : 'destructive'} className="text-xs">
+                    {statusCode >= 200 && statusCode < 300 ? (
                       <><CheckCircle className="h-3 w-3 mr-1" />{statusCode}</>
                     ) : (
                       <><XCircle className="h-3 w-3 mr-1" />{statusCode}</>
@@ -333,8 +358,9 @@ export function ApiTest() {
                   </Badge>
                   <Badge variant="outline" className="text-xs font-mono">
                     <Clock className="h-3 w-3 mr-1" />
-                    {responseTime}ms
+                    {isLoading ? '接收中' : `${responseTime}ms`}
                   </Badge>
+                  {firstChunk != null && <Badge variant="outline">首块 {firstChunk}ms</Badge>}
                   <Button
                     variant="ghost"
                     size="icon"
@@ -348,6 +374,7 @@ export function ApiTest() {
               )}
             </div>
 
+            {cancelled && <p role="status" className="mb-2 text-sm text-muted-foreground">请求已取消</p>}
             {response ? (
               isAudioResponse(response) ? (
                 <div className="space-y-4 rounded-lg bg-muted/50 p-4">
@@ -392,7 +419,7 @@ export function ApiTest() {
                 </div>
               ) : (
                 <pre className="whitespace-pre-wrap break-words text-sm font-mono bg-slate-950 text-slate-100 rounded-lg p-4 max-h-[500px] overflow-y-auto scrollbar-thin">
-                  {JSON.stringify(response, null, 2)}
+                  {typeof response === 'string' ? response : JSON.stringify(response, null, 2)}
                 </pre>
               )
             ) : (

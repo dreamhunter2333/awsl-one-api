@@ -1,5 +1,5 @@
 import { Context } from "hono"
-import { getApiKeyFromHeaders, fetchTokenData, fetchChannelsForToken } from "./auth"
+import { getApiKeyFromHeaders, fetchRoutingData } from "./auth"
 import { RouteId, getRoutePolicy } from "./route-policy"
 import {
     findDeploymentMapping,
@@ -7,32 +7,35 @@ import {
     getSupportedModels,
     getJsonObjectValue,
 } from "../../utils"
-import { TokenUtils } from "../../admin/token_utils"
+import { channelConfigSchema, proxyRequestSchema } from "../../schemas"
 
 export type ChannelResolution = {
+    tokenId: string
+    model: string
+    pricing: string | null
+    requestBody: Record<string, any>
     candidates: Array<{
         channel: { key: string; config: ChannelConfig }
-        requestBody: Record<string, any>
-        saveUsage: (usage: Usage) => Promise<void>
+        deployment: string
     }>
 }
 
-const shuffle = <T>(items: Array<T>): Array<T> => {
-    const cloned = [...items];
-    for (let i = cloned.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const temp = cloned[i];
-        cloned[i] = cloned[j];
-        cloned[j] = temp;
-    }
-    return cloned;
-}
+export const orderChannels = <T extends ChannelResolution["candidates"][number]>(candidates: T[]): T[] =>
+    candidates.map(candidate => ({
+        candidate,
+        priority: candidate.channel.config.priority ?? 0,
+        rank: -Math.log1p(-Math.random()) / (candidate.channel.config.weight ?? 1),
+    })).sort((a, b) => b.priority - a.priority || a.rank - b.rank).map(({ candidate }) => candidate);
 
-const cloneRequestBody = (requestBody: Record<string, any>) => {
-    return structuredClone
-        ? structuredClone(requestBody)
-        : JSON.parse(JSON.stringify(requestBody));
-}
+export const parseChannel = (row: Pick<ChannelConfigRow, "value">): ChannelConfig | null => {
+    const parsed = channelConfigSchema.safeParse(getJsonObjectValue(row.value));
+    return parsed.success ? parsed.data : null;
+};
+
+export const matchDeployment = (config: ChannelConfig, model: string): string | null => {
+    if (!findSupportedModel(getSupportedModels(config), model)) return null;
+    return findDeploymentMapping(config.deployment_mapper, model)?.deployment ?? model;
+};
 
 export const resolveChannel = async (
     c: Context<HonoCustomType>,
@@ -43,19 +46,19 @@ export const resolveChannel = async (
         return c.text("Authorization header or x-api-key not found", 401);
     }
 
-    const tokenInfo = await fetchTokenData(c, apiKey);
+    const tokenInfo = await fetchRoutingData(c, apiKey, getRoutePolicy(routeId).allowedTypes).catch(error => {
+        console.error("Token accounting unavailable", error);
+        return c.text("Routing data unavailable. Initialize the database.", 503);
+    });
+    if (tokenInfo instanceof Response) return tokenInfo;
     if (!tokenInfo) {
         return c.text("Invalid API key", 401);
     }
 
-    const { tokenData, usage, dailyUsage, monthlyUsage, periodUsageAvailable } = tokenInfo;
+    const { tokenId, tokenData, usage, dailyUsage, monthlyUsage } = tokenInfo;
 
     if (usage >= tokenData.total_quota) {
         return c.text("Quota exceeded", 402);
-    }
-
-    if (!periodUsageAvailable) {
-        return c.text("Period quota usage unavailable. Please initialize or migrate the database.", 503);
     }
 
     if (tokenData.daily_quota != null && tokenData.daily_quota > 0 && dailyUsage >= tokenData.daily_quota) {
@@ -66,12 +69,6 @@ export const resolveChannel = async (
         return c.text("Monthly quota exceeded", 402);
     }
 
-    const channelsResult = await fetchChannelsForToken(c, tokenData);
-
-    if (!channelsResult.results || channelsResult.results.length === 0) {
-        return c.text("No available channels for this token", 401);
-    }
-
     let requestBody: Record<string, any>;
     try {
         requestBody = await c.req.json();
@@ -79,54 +76,20 @@ export const resolveChannel = async (
         return c.text("Invalid JSON body", 400);
     }
 
-    const model = requestBody.model;
-    if (!model) {
-        return c.text("Model is required", 400);
+    const parsed = proxyRequestSchema.safeParse(requestBody);
+    if (!parsed.success) {
+        return c.text("Request body must be an object with a non-empty model and an optional boolean stream", 400);
     }
-
-    const policy = getRoutePolicy(routeId);
-    const allowedTypes = policy?.allowedTypes;
+    requestBody = parsed.data;
+    const model = requestBody.model;
 
     const candidates: ChannelResolution["candidates"] = [];
 
-    for (const row of channelsResult.results) {
-        const config = getJsonObjectValue<ChannelConfig>(row.value);
-        if (!config) {
-            console.error(`Invalid channel config for key: ${row.key}`);
-            continue;
-        }
-
-        if (allowedTypes && (!config.type || !allowedTypes.includes(config.type))) {
-            continue;
-        }
-
-        const supportedPattern = findSupportedModel(getSupportedModels(config), model)
-        if (!supportedPattern) {
-            continue;
-        }
-
-        const mapping = findDeploymentMapping(config.deployment_mapper, model) || {
-            pattern: supportedPattern,
-            deployment: model,
-        };
-
-        const candidateRequestBody = cloneRequestBody(requestBody)
-        candidateRequestBody.model = mapping.deployment;
-
-        candidates.push({
-            channel: {
-                key: row.key,
-                config: config,
-            },
-            requestBody: candidateRequestBody,
-            saveUsage: async (usage: Usage) => {
-                try {
-                    await TokenUtils.processUsage(c, apiKey, candidateRequestBody.model, row.key, config, usage);
-                } catch (error) {
-                    console.error('Error processing usage:', error);
-                }
-            },
-        });
+    for (const row of tokenInfo.channels) {
+        const config = parseChannel(row);
+        if (!config) continue;
+        const deployment = matchDeployment(config, model);
+        if (deployment) candidates.push({ channel: { key: row.key, config }, deployment });
     }
 
     if (candidates.length === 0) {
@@ -134,6 +97,7 @@ export const resolveChannel = async (
     }
 
     return {
-        candidates: shuffle(candidates),
+        tokenId, model, requestBody, pricing: tokenInfo.pricing,
+        candidates,
     };
 }

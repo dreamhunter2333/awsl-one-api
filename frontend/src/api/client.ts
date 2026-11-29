@@ -44,7 +44,7 @@ async function requestInterceptor(config: RequestInit): Promise<RequestInit> {
 }
 
 // 响应拦截器
-async function responseInterceptor(response: Response): Promise<any> {
+async function responseInterceptor(response: Response, isAdminRequest = true): Promise<any> {
   if (!response.ok) {
     let errorMessage: string
 
@@ -67,6 +67,10 @@ async function responseInterceptor(response: Response): Promise<any> {
     }
 
     const error = new ApiError(errorMessage, response.status)
+    if (!isAdminRequest) {
+      onError?.(error)
+      throw error
+    }
 
     // 处理特定状态码
     switch (response.status) {
@@ -88,7 +92,7 @@ async function responseInterceptor(response: Response): Promise<any> {
       case 502:
       case 503:
       case 504:
-        error.message = '服务暂时不可用，请稍后重试'
+        if (!responseText) error.message = '服务暂时不可用，请稍后重试'
         break
     }
 
@@ -200,18 +204,41 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   }
 }
 
+type TestOptions = {
+  signal?: AbortSignal
+  onHeaders?: (status: number) => void
+  onStream?: (preview: string) => void
+}
+
+async function readStreamPreview(body: ReadableStream<Uint8Array>, onStream: (preview: string) => void) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  const limit = 64 * 1024
+  let text = ''
+  let truncated = false
+  const append = (chunk: string) => {
+    if (!chunk || truncated) return
+    const remaining = limit - text.length
+    text += chunk.slice(0, remaining)
+    truncated = chunk.length > remaining
+    onStream(truncated ? text + '\n… 已达到预览上限，仍在接收响应' : text)
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      append(decoder.decode(value, { stream: true }))
+    }
+    append(decoder.decode())
+    return truncated ? text + '\n… 响应超过预览上限' : text
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 // API 方法
 export const apiClient = {
-  // 通用方法
-  get: <T>(endpoint: string) => request<T>(endpoint, { method: 'GET' }),
-
-  post: <T>(endpoint: string, data?: unknown) => request<T>(endpoint, {
-    method: 'POST',
-    body: data ? JSON.stringify(data) : undefined,
-  }),
-
-  delete: <T>(endpoint: string) => request<T>(endpoint, { method: 'DELETE' }),
-
   // Channel APIs
   getChannels: () => request<ApiResponse>('/api/admin/channel', { method: 'GET' }),
 
@@ -251,13 +278,14 @@ export const apiClient = {
   // Database APIs
   getDatabaseStatus: () => request<ApiResponse>('/api/admin/db_status', { method: 'GET' }),
 
-  initDatabase: () => request('/api/admin/db_initialize', { method: 'POST' }),
+  initDatabase: () => request<ApiResponse<string>>('/api/admin/db_initialize', { method: 'POST' }),
 
   // API Test - 使用自定义 token，不走通用拦截器
-  testApi: async (endpoint: string, token: string, body: unknown): Promise<TestResponse> => {
+  testApi: async (endpoint: string, token: string, body: unknown, options: TestOptions = {}): Promise<{ status: number; data: TestResponse }> => {
     const url = `${BASE_URL}${endpoint}`
     const response = await fetch(url, {
       method: 'POST',
+      signal: options.signal,
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`,
@@ -265,9 +293,14 @@ export const apiClient = {
       body: JSON.stringify(body),
     })
 
+    options.onHeaders?.(response.status)
     if (response.ok) {
       const contentType = response.headers.get('content-type') || ''
-      if (contentType.startsWith('audio/')) {
+      if (contentType.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream' && response.body && options.onStream) {
+        return { status: response.status, data: await readStreamPreview(response.body, options.onStream) }
+      }
+
+      if (contentType.startsWith('audio/') || (endpoint === '/v1/audio/speech' && contentType.startsWith('application/octet-stream'))) {
         const blob = await response.blob()
         const audioResponse: AudioTestResponse = {
           object: 'audio',
@@ -276,20 +309,19 @@ export const apiClient = {
           url: URL.createObjectURL(blob),
           filename: buildAudioFilename(endpoint, contentType),
         }
-        return audioResponse
+        return { status: response.status, data: audioResponse }
       }
 
       if (endpoint.startsWith('/v1/images/') && contentType.includes('application/json')) {
         const payload = await response.json()
         const imageResponse = extractImageTestResponse(endpoint, payload)
-        if (imageResponse) return imageResponse
-        return payload
+        return { status: response.status, data: imageResponse ?? payload }
       }
     }
 
-    return responseInterceptor(response)
+    return { status: response.status, data: await responseInterceptor(response, false) }
   },
 
   // Auth check
-  checkAuth: () => request<ApiResponse>('/api/admin/channel', { method: 'GET' }),
+  checkAuth: () => request<ApiResponse>('/api/admin/auth', { method: 'GET' }),
 }

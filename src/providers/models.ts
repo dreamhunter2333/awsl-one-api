@@ -1,8 +1,10 @@
 import { Context } from "hono";
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
-import { getApiKeyFromHeaders, fetchTokenData, fetchChannelsForToken } from "./shared/auth";
-import { getJsonObjectValue, getSupportedModels } from "../utils";
+import { getApiKeyFromHeaders, fetchRoutingData } from "./shared/auth";
+import { getSupportedModels } from "../utils";
+import { matchDeployment, parseChannel } from "./shared/channel-resolver";
+import { parsePricing, resolvePricing } from "../billing";
 
 export class ModelsEndpoint extends OpenAPIRoute {
     schema = {
@@ -40,29 +42,35 @@ export class ModelsEndpoint extends OpenAPIRoute {
             return c.json({ object: "list", data: [] });
         }
 
-        const tokenInfo = await fetchTokenData(c, apiKey);
+        const tokenInfo = await fetchRoutingData(c, apiKey).catch(error => {
+            console.error("Token accounting unavailable", error);
+            return c.text("Routing data unavailable. Initialize the database.", 503);
+        });
+        if (tokenInfo instanceof Response) return tokenInfo;
         if (!tokenInfo) {
             return c.text("Invalid API key", 401);
         }
 
-        const channelsResult = await fetchChannelsForToken(c, tokenInfo.tokenData);
-
-        if (!channelsResult || !channelsResult.results || channelsResult.results.length === 0) {
-            return c.json({
-                object: "list",
-                data: [],
-            });
+        let globalPricing: Record<string, ModelPricing> = {};
+        try {
+            globalPricing = parsePricing(tokenInfo.pricing);
+        } catch (error) {
+            console.error("Global pricing unavailable", error);
         }
-
         const modelsSet = new Set<string>();
+        const globallyPricedNames = Object.keys(globalPricing);
 
-        for (const row of channelsResult.results) {
-            const config = getJsonObjectValue<ChannelConfig>(row.value);
-            if (!config) {
-                continue;
-            }
-            for (const modelName of getSupportedModels(config)) {
-                modelsSet.add(modelName);
+        for (const row of tokenInfo.channels) {
+            const config = parseChannel(row);
+            if (!config) continue;
+            const supported = getSupportedModels(config);
+            const names = supported.some(name => name.includes("*"))
+                ? new Set([...supported, ...Object.keys(config.deployment_mapper), ...Object.keys(config.model_pricing ?? {}), ...globallyPricedNames])
+                : supported;
+            for (const name of names) {
+                if (name.includes("*") || modelsSet.has(name)) continue;
+                const deployment = matchDeployment(config, name);
+                if (deployment && resolvePricing(config, globalPricing, name, deployment)) modelsSet.add(name);
             }
         }
 

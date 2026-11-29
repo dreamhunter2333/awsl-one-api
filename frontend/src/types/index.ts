@@ -6,12 +6,15 @@ export interface Channel {
 
 export interface ChannelConfig {
   name: string
-  type: 'openai' | 'azure-openai' | 'openai-audio' | 'azure-openai-audio' | 'openai-image' | 'azure-openai-image' | 'claude' | 'claude-to-openai' | 'openai-responses' | 'azure-openai-responses'
+  type: 'openai' | 'azure-openai' | 'openai-audio' | 'azure-openai-audio' | 'openai-image' | 'azure-openai-image' | 'claude' | 'openai-responses' | 'azure-openai-responses'
   endpoint: string
   api_key: string
   api_version?: string
+  priority?: number
+  weight?: number
   supported_models: string[]
   deployment_mapper: Record<string, string>
+  model_pricing?: PricingConfig
 }
 
 export interface Token {
@@ -34,6 +37,11 @@ export interface PricingModel {
   input: number
   output: number
   cache?: number
+  cache_write?: number
+  cache_write_1h?: number
+  image_input?: number
+  image_cache?: number
+  image_output?: number
   request?: number
 }
 
@@ -43,19 +51,6 @@ export interface ApiResponse<T = any> {
   data?: T
   error?: string
   message?: string
-}
-
-export interface TestRequest {
-  model: string
-  messages?: Array<{
-    role: string
-    content: string
-  }>
-  input?: string | string[]
-  prompt?: string
-  max_tokens?: number
-  temperature?: number
-  stream?: boolean
 }
 
 export interface AudioTestResponse {
@@ -99,4 +94,4 @@ export interface JsonTestResponse {
   [key: string]: any
 }
 
-export type TestResponse = JsonTestResponse | AudioTestResponse | ImageTestResponse
+export type TestResponse = JsonTestResponse | AudioTestResponse | ImageTestResponse | string | null

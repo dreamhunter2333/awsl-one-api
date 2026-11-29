@@ -15,12 +15,9 @@ export class DBInitializeEndpoint extends OpenAPIRoute {
     };
 
     async handle(c: Context<HonoCustomType>) {
-        await db.initialize(c);
-        await db.migrate(c);
-        return {
-            success: true,
-            data: await db.getVersion(c)
-        } as CommonResponse;
+        const version = await db.initialize(c);
+        if (!version) return c.text("Database version is unsupported", 409);
+        return { success: true, data: version } as CommonResponse;
     }
 }
 

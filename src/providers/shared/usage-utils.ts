@@ -23,20 +23,17 @@ export type OpenAIResponsesResponse = {
     prompt_tokens_details?: InputTokensDetails;
 }
 
-export type OpenAIResponsesStreamEvent = {
-    type?: string;
-    response?: OpenAIResponsesResponse;
-    delta?: string;
-    text?: string;
-}
-
 export const normalizeUsage = (raw?: OpenAIResponsesUsage): Usage | null => {
-    if (!raw) return null
+    if (!raw || typeof raw !== "object") return null
+    const counts = [raw.prompt_tokens, raw.input_tokens, raw.completion_tokens, raw.output_tokens, raw.total_tokens]
+    if (counts.every(value => value == null)) return null
+    if (counts.some(value => value != null && (typeof value !== "number" || !Number.isFinite(value) || value < 0))) return null
 
     const cachedTokens =
         raw.input_tokens_details?.cached_tokens ??
         raw.prompt_tokens_details?.cached_tokens ??
         0
+    if (!Number.isFinite(cachedTokens) || cachedTokens < 0) return null
 
     const rawInputTokens = raw.prompt_tokens ?? raw.input_tokens ?? 0
 
@@ -48,10 +45,6 @@ export const normalizeUsage = (raw?: OpenAIResponsesUsage): Usage | null => {
     const totalTokens = raw.total_tokens ?? (
         (actualInputTokens ?? 0) + (cachedTokens ?? 0) + (completionTokens ?? 0)
     )
-
-    if (actualInputTokens == null && completionTokens == null && totalTokens == null) {
-        return null
-    }
 
     return {
         prompt_tokens: actualInputTokens,
@@ -77,7 +70,7 @@ export const extractUsageFromResponse = (res?: OpenAIResponsesResponse): Usage |
     return normalizeUsage(usageData)
 }
 
-export const estimateTokensFromText = (text: string): number => {
+const estimateTokensFromText = (text: string): number => {
     if (!text) return 0
     const bytes = new TextEncoder().encode(text).length
     return Math.ceil(bytes / 4)

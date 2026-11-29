@@ -1,9 +1,7 @@
+import { CONSTANTS } from "../../constants"
 import { Context } from "hono"
+import { tokenDataSchema } from "../../schemas"
 import { getJsonObjectValue } from "../../utils"
-
-const isPositiveNumber = (value: unknown): value is number => {
-    return typeof value === 'number' && Number.isFinite(value) && value > 0;
-}
 
 export const getApiKeyFromHeaders = (c: Context<HonoCustomType>): string | null => {
     const authHeader = c.req.raw.headers.get('Authorization');
@@ -18,77 +16,53 @@ export const getApiKeyFromHeaders = (c: Context<HonoCustomType>): string | null 
     return null;
 }
 
-export const fetchTokenData = async (c: Context<HonoCustomType>, apiKey: string) => {
-    const tokenResult = await c.env.DB.prepare(
-        `SELECT * FROM api_token WHERE key = ?`
-    ).bind(apiKey).first();
+type RoutingRow = {
+    kind: "token" | "channel" | "pricing";
+    key: string;
+    value: string;
+    billing_id: string | null;
+    usage: number | null;
+    daily_usage: number | null;
+    monthly_usage: number | null;
+};
 
-    if (!tokenResult || !tokenResult.value) {
-        return null;
-    }
-    const tokenData = getJsonObjectValue<ApiTokenData>(tokenResult.value);
-    if (!tokenData) {
-        return null;
-    }
+export const fetchRoutingData = async (c: Context<HonoCustomType>, apiKey: string, types?: readonly ChannelType[]) => {
+    const bindings = [apiKey, CONSTANTS.MODEL_PRICING_KEY];
+    if (types) bindings.push(JSON.stringify(types));
+    const typeFilter = types
+        ? "WHERE CASE WHEN json_valid(value) THEN json_extract(value, '$.type') END IN (SELECT value FROM json_each(?))"
+        : "";
+    const result = await c.env.DB.prepare(`
+        WITH authorized AS MATERIALIZED (
+            SELECT key, value, billing_id, usage, daily_usage, monthly_usage FROM token_quota WHERE key = ?
+        ), channel_scope AS (
+            SELECT CASE WHEN json_valid(value) THEN CASE WHEN json_type(value, '$.channel_keys') = 'array'
+                THEN json_extract(value, '$.channel_keys') END END AS keys FROM authorized
+        ), visible_channels AS (
+            SELECT c.key, c.value FROM channel_scope AS scope CROSS JOIN channel_config AS c
+            WHERE json_array_length(scope.keys) = 0
+            UNION ALL
+            SELECT c.key, c.value FROM channel_config AS c
+            WHERE c.key IN (SELECT j.value FROM channel_scope AS scope, json_each(scope.keys) AS j WHERE j.type = 'text')
+        )
+        SELECT 'token' AS kind, key, value, billing_id, usage, daily_usage, monthly_usage FROM authorized
+        UNION ALL
+        SELECT 'pricing', key, value, NULL, NULL, NULL, NULL FROM settings WHERE key = ? AND EXISTS (SELECT 1 FROM authorized)
+        UNION ALL
+        SELECT 'channel', key, value, NULL, NULL, NULL, NULL FROM visible_channels ${typeFilter}
+    `).bind(...bindings).all<RoutingRow>();
 
-    let dailyUsage = 0;
-    let monthlyUsage = 0;
-    let periodUsageAvailable = true;
-
-    try {
-        const periodResult = await c.env.DB.prepare(
-            `SELECT period_type, usage
-             FROM api_token_usage_period
-             WHERE token_key = ?
-               AND (
-                 (period_type = 'day' AND period_key = date('now'))
-                 OR (period_type = 'month' AND period_key = strftime('%Y-%m', 'now'))
-               )`
-        ).bind(apiKey).all<{ period_type: string; usage: number }>();
-
-        for (const row of periodResult.results || []) {
-            if (row.period_type === 'day') {
-                dailyUsage = row.usage || 0;
-            }
-            if (row.period_type === 'month') {
-                monthlyUsage = row.usage || 0;
-            }
-        }
-    } catch (error) {
-        periodUsageAvailable = false;
-        console.warn('Period usage table unavailable:', error);
-    }
-
+    const token = result.results.find(row => row.kind === "token");
+    if (!token?.billing_id) return null;
+    const parsed = tokenDataSchema.safeParse(getJsonObjectValue(token.value));
+    if (!parsed.success) return null;
     return {
-        tokenData: tokenData,
-        usage: tokenResult.usage as number || 0,
-        dailyUsage,
-        monthlyUsage,
-        periodUsageAvailable: periodUsageAvailable
-            || (!isPositiveNumber(tokenData.daily_quota) && !isPositiveNumber(tokenData.monthly_quota)),
+        tokenId: token.billing_id,
+        tokenData: parsed.data,
+        usage: token.usage ?? 0,
+        dailyUsage: token.daily_usage ?? 0,
+        monthlyUsage: token.monthly_usage ?? 0,
+        pricing: result.results.find(row => row.kind === "pricing")?.value ?? null,
+        channels: result.results.filter(row => row.kind === "channel"),
     };
-}
-
-export const fetchChannelsForToken = async (
-    c: Context<HonoCustomType>,
-    tokenData: ApiTokenData
-) => {
-    const channelKeys = tokenData.channel_keys;
-
-    if (!channelKeys || channelKeys.length === 0) {
-        return await c.env.DB.prepare(
-            `SELECT key, value FROM channel_config`
-        ).all<ChannelConfigRow>();
-    }
-
-    const channelQuery = channelKeys.map(() => '?').join(',');
-    return await c.env.DB.prepare(
-        `SELECT key, value FROM channel_config WHERE key IN (${channelQuery})`
-    ).bind(...channelKeys).all<ChannelConfigRow>();
-}
-
-export const fetchAllChannels = async (c: Context<HonoCustomType>) => {
-    return await c.env.DB.prepare(
-        `SELECT key, value FROM channel_config`
-    ).all<ChannelConfigRow>();
-}
+};

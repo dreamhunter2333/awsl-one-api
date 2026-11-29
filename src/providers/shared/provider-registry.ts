@@ -1,34 +1,29 @@
 import { Context } from "hono"
 
-import azureOpenaiProxy from "../azure-openai-proxy"
 import openaiProxy from "../openai-proxy"
-import azureOpenaiAudioProxy from "../azure-openai-audio-proxy"
 import openaiAudioProxy from "../openai-audio-proxy"
-import azureOpenaiImageProxy from "../azure-openai-image-proxy"
 import openaiImageProxy from "../openai-image-proxy"
 import claudeProxy from "../claude-proxy"
-import claudeToOpenaiProxy from "../claude-to-openai-proxy"
 import openaiResponsesProxy from "../openai-responses-proxy"
-import azureOpenaiResponsesProxy from "../azure-openai-responses-proxy"
 
 type ProviderFetch = (
     c: Context<HonoCustomType>,
     config: ChannelConfig,
     requestBody: any,
-    saveUsage: (usage: Usage) => Promise<void>
+    usage: UsageTracker,
+    onResponseId?: (id: string) => Promise<void>,
 ) => Promise<Response>
 
 const providerMap: Record<string, ProviderFetch> = {
-    "azure-openai": azureOpenaiProxy.fetch,
+    "azure-openai": openaiProxy.fetch,
     "openai": openaiProxy.fetch,
-    "azure-openai-audio": azureOpenaiAudioProxy.fetch,
+    "azure-openai-audio": openaiAudioProxy.fetch,
     "openai-audio": openaiAudioProxy.fetch,
-    "azure-openai-image": azureOpenaiImageProxy.fetch,
+    "azure-openai-image": openaiImageProxy.fetch,
     "openai-image": openaiImageProxy.fetch,
     "claude": claudeProxy.fetch,
-    "claude-to-openai": claudeToOpenaiProxy.fetch,
     "openai-responses": openaiResponsesProxy.fetch,
-    "azure-openai-responses": azureOpenaiResponsesProxy.fetch,
+    "azure-openai-responses": openaiResponsesProxy.fetch,
 }
 
 export const getProvider = (type: string): ProviderFetch | undefined => {

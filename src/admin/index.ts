@@ -1,4 +1,4 @@
-import { Context, Hono, Next } from "hono"
+import { Hono } from "hono"
 import { fromHono } from 'chanfana';
 import { DBInitializeEndpoint, DBStatusEndpoint } from "./db_api"
 import {
@@ -24,6 +24,8 @@ app.use('/api/admin/*', async (c, next) => {
     }
     await next();
 });
+
+app.get("/api/admin/auth", (c) => c.json({ success: true }));
 
 api.post("/api/admin/db_initialize", DBInitializeEndpoint)
 api.get("/api/admin/db_status", DBStatusEndpoint)

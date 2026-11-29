@@ -36,8 +36,8 @@ type DbStatus = {
   counts: {
     channels: number | null
     tokens: number | null
-    periodUsageRows: number | null
     settings: number | null
+    pendingBilling: number | null
   }
 }
 
@@ -51,8 +51,9 @@ type InitResult = {
 const tableLabels: Record<string, string> = {
   channel_config: '频道配置',
   api_token: 'API 令牌',
-  api_token_usage_period: '周期用量',
   settings: '系统设置',
+  billing_event: '计费流水',
+  response_route: 'Responses 渠道绑定',
 }
 
 const formatCount = (value: number | null | undefined) => {
@@ -85,12 +86,12 @@ export function Database() {
     mutationFn: async () => {
       return apiClient.initDatabase()
     },
-    onSuccess: (data: any) => {
-      setResult({ ...data, completedAt: Date.now() })
+    onSuccess: (data) => {
+      setResult({ success: true, data: data.data, completedAt: Date.now() })
       queryClient.invalidateQueries({ queryKey: ['database-status'] })
       addToast('数据库初始化成功', 'success')
     },
-    onError: (error: any) => {
+    onError: (error) => {
       setResult({ error: error.message, completedAt: Date.now() })
       queryClient.invalidateQueries({ queryKey: ['database-status'] })
       addToast('数据库初始化失败：' + error.message, 'error')
@@ -122,21 +123,21 @@ export function Database() {
       tone: 'text-primary',
     },
     {
-      label: '周期用量',
-      value: formatCount(status?.counts.periodUsageRows),
+      label: '设置项',
+      value: formatCount(status?.counts.settings),
       icon: Activity,
       tone: 'text-warning',
     },
     {
-      label: '设置项',
-      value: formatCount(status?.counts.settings),
+      label: '待结算账单',
+      value: formatCount(status?.counts.pendingBilling),
       icon: FileText,
       tone: 'text-success',
     },
   ]
 
   const handleInit = () => {
-    if (confirm('确定要初始化数据库吗？此操作将创建或迁移必要的表结构。')) {
+    if (confirm('确定要初始化数据库吗？此操作将创建必要的表结构。')) {
       initMutation.mutate()
     }
   }
@@ -144,7 +145,7 @@ export function Database() {
   return (
     <PageContainer
       title="数据库管理"
-      description="D1 结构状态、版本迁移和初始化"
+      description="D1 结构状态、账单与初始化"
       actions={
         <>
           <Button
@@ -161,7 +162,7 @@ export function Database() {
             ) : (
               <Wrench className="h-4 w-4" />
             )}
-            初始化 / 迁移
+            初始化
           </Button>
         </>
       }
@@ -217,8 +218,8 @@ export function Database() {
                       {statusQuery.isError
                         ? '无法读取数据库状态，请检查管理员令牌或 Worker 日志。'
                         : missingTables.length > 0
-                          ? `缺少 ${missingTables.length} 张表，执行初始化 / 迁移即可补齐。`
-                          : '数据库版本未达到目标版本，执行初始化 / 迁移即可升级。'}
+                          ? `缺少 ${missingTables.length} 张表，执行初始化即可补齐。`
+                          : '数据库版本未达到目标版本，执行初始化即可升级。'}
                     </div>
                   </div>
                 )}

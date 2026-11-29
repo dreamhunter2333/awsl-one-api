@@ -1,16 +1,11 @@
+import { SETTLEMENT_GUARD } from "../billing";
 import { Context } from "hono"
 import { OpenAPIRoute } from 'chanfana';
 import { z } from 'zod';
 
 import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
 
-const tokenDataSchema = z.object({
-    name: z.string().describe('Token name'),
-    channel_keys: z.array(z.string()).describe('Channel keys to bind (empty array means access to all channels)'),
-    total_quota: z.number().finite().nonnegative().describe('Total quota amount'),
-    daily_quota: z.number().finite().nonnegative().optional().describe('Daily quota amount'),
-    monthly_quota: z.number().finite().nonnegative().optional().describe('Monthly quota amount'),
-});
+import { tokenDataSchema } from "../schemas";
 
 // Token 列表 API
 export class TokenListEndpoint extends OpenAPIRoute {
@@ -32,29 +27,10 @@ export class TokenListEndpoint extends OpenAPIRoute {
     };
 
     async handle(c: Context<HonoCustomType>) {
-        let result;
-        try {
-            result = await c.env.DB.prepare(
-                `SELECT t.*,
-                        COALESCE(day_usage.usage, 0) AS daily_usage,
-                        COALESCE(month_usage.usage, 0) AS monthly_usage
-                 FROM api_token t
-                 LEFT JOIN api_token_usage_period day_usage
-                   ON day_usage.token_key = t.key
-                  AND day_usage.period_type = 'day'
-                  AND day_usage.period_key = date('now')
-                 LEFT JOIN api_token_usage_period month_usage
-                   ON month_usage.token_key = t.key
-                  AND month_usage.period_type = 'month'
-                  AND month_usage.period_key = strftime('%Y-%m', 'now')
-                 ORDER BY t.created_at DESC`
-            ).all<ApiTokenRow>();
-        } catch (error) {
-            console.warn('Period usage table unavailable, falling back to token list without period usage:', error);
-            result = await c.env.DB.prepare(
-                `SELECT * FROM api_token ORDER BY created_at DESC`
-            ).all<ApiTokenRow>();
-        }
+        const result = await c.env.DB.prepare(
+            `SELECT key, value, usage, daily_usage, monthly_usage, created_at, updated_at
+             FROM token_quota ORDER BY created_at DESC`
+        ).all<ApiTokenRow>();
 
         return {
             success: true,
@@ -87,57 +63,29 @@ export class TokenUpsertEndpoint extends OpenAPIRoute {
     };
 
     async handle(c: Context<HonoCustomType>) {
-        const parseResult = tokenDataSchema.safeParse(await c.req.json());
-        if (!parseResult.success) {
-            return c.text(parseResult.error.issues.map(issue => issue.message).join(', '), 400);
-        }
-
-        const body = parseResult.data as ApiTokenData;
+        const { body } = await this.getValidatedData<typeof this.schema>();
         const { key } = c.req.param();
-        const existingToken = await c.env.DB.prepare(
-            `SELECT key FROM api_token WHERE key = ?`
-        ).bind(key).first<Pick<ApiTokenRow, "key">>();
-
         // Validate channels exist using batch query (if channel_keys is not empty)
         if (body.channel_keys && body.channel_keys.length > 0) {
-            const channelQuery = body.channel_keys.map(() => '?').join(',');
             const existingChannels = await c.env.DB.prepare(
-                `SELECT key FROM channel_config WHERE key IN (${channelQuery})`
-            ).bind(...body.channel_keys).all();
+                `SELECT key FROM channel_config WHERE key IN (SELECT value FROM json_each(?))`
+            ).bind(JSON.stringify(body.channel_keys)).all<{ key: string }>();
 
             if (!existingChannels.results || existingChannels.results.length !== body.channel_keys.length) {
-                const existingKeys = existingChannels.results?.map((row: any) => row.key) || [];
-                const missingKeys = body.channel_keys.filter(key => !existingKeys.includes(key));
+                const existingKeys = new Set(existingChannels.results.map(row => row.key));
+                const missingKeys = body.channel_keys.filter(key => !existingKeys.has(key));
                 return c.text(`Channels not found: ${missingKeys.join(', ')}`, 400);
             }
         }
 
         // Upsert token directly using SQL with ON CONFLICT
-        const upsertStatement = c.env.DB.prepare(
-            `INSERT INTO api_token (key, value)
-             VALUES (?, ?)
+        const result = await c.env.DB.prepare(
+            `INSERT INTO api_token (key, value, billing_id)
+             VALUES (?, ?, ?)
              ON CONFLICT(key) DO UPDATE SET
              value = excluded.value,
              updated_at = datetime('now')`
-        ).bind(key, JSON.stringify(body));
-
-        let result;
-        if (existingToken) {
-            result = await upsertStatement.run();
-        } else {
-            try {
-                const results = await c.env.DB.batch([
-                    c.env.DB.prepare(
-                        `DELETE FROM api_token_usage_period WHERE token_key = ?`
-                    ).bind(key),
-                    upsertStatement,
-                ]);
-                result = results[1];
-            } catch (error) {
-                console.error('Error upserting token:', error);
-                return c.text('Failed to upsert token', 500);
-            }
-        }
+        ).bind(key, JSON.stringify(body), crypto.randomUUID()).run();
 
         if (!result.success) {
             return c.text('Failed to upsert token', 500);
@@ -172,16 +120,23 @@ export class TokenResetUsageEndpoint extends OpenAPIRoute {
         try {
             const results = await c.env.DB.batch([
                 c.env.DB.prepare(
-                    `UPDATE api_token SET usage = 0, updated_at = datetime('now') WHERE key = ?`
+                    `UPDATE billing_event SET settled_at = datetime('now') WHERE ${SETTLEMENT_GUARD}
+                     AND token_id = (SELECT billing_id FROM api_token WHERE key = ?)`
                 ).bind(key),
                 c.env.DB.prepare(
-                    `DELETE FROM api_token_usage_period WHERE token_key = ?`
+                    `UPDATE api_token SET usage = 0, daily_usage = 0, monthly_usage = 0,
+                         day_key = NULL, month_key = NULL, updated_at = datetime('now')
+                     WHERE key = ? AND NOT EXISTS (
+                         SELECT 1 FROM billing_event WHERE token_id = api_token.billing_id AND settled_at IS NULL
+                     )`
                 ).bind(key),
             ]);
-            const result = results[0];
+            const result = results[1];
 
-            if (!result.success) {
-                return c.text('Failed to reset token usage', 500);
+            if (!result.success) return c.text('Failed to reset token usage', 500);
+            if (!result.meta.changes) {
+                const token = await c.env.DB.prepare("SELECT 1 FROM api_token WHERE key = ?").bind(key).first();
+                return token ? c.text("Pending billing could not be settled", 503) : c.text("Token not found", 404);
             }
 
             return {
@@ -215,19 +170,10 @@ export class TokenDeleteEndpoint extends OpenAPIRoute {
         const { key } = c.req.param();
 
         try {
-            const results = await c.env.DB.batch([
-                c.env.DB.prepare(
-                    `DELETE FROM api_token WHERE key = ?`
-                ).bind(key),
-                c.env.DB.prepare(
-                    `DELETE FROM api_token_usage_period WHERE token_key = ?`
-                ).bind(key),
-            ]);
-            const result = results[0];
+            const result = await c.env.DB.prepare("DELETE FROM api_token WHERE key = ?").bind(key).run();
 
-            if (!result.success) {
-                return c.text('Failed to delete token', 500);
-            }
+            if (!result.success) return c.text('Failed to delete token', 500);
+            if (!result.meta.changes) return c.text('Token not found', 404);
 
             return {
                 success: true,

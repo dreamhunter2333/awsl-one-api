@@ -13,68 +13,140 @@
 - 🧪 **API 测试工具**：内置 API 测试功能，支持实时调试
 - 📚 **OpenAPI 文档**：自动生成的 API 文档
 
-## 🏗️ 系统架构
+## 文档导航
+
+- [架构与请求流程](#系统架构)：模块职责、原生路由、流式转发和计费时序。
+- [快速开始](#-快速开始)：本地配置、运行与部署。
+- [转发与计费约定](#转发与计费约定)：价格、配额、失败和重试规则。
+- [测试说明](tests/README.md)：回归测试、Workers/D1 集成测试与验证边界。
+- [前端开发](frontend/README.md)：管理界面入口、构建和开发配置。
+- [CI 配置](.github/workflows/check.yml)：Push/PR 自动检查；不自动部署。
+
+## 系统架构
+
+服务只做同协议转发。模型名可按渠道映射为部署名，认证头替换成渠道密钥；请求中的其他原生字段和上游响应保留，不进行 Chat、Messages、Responses 之间的协议转换。
 
 ```mermaid
-flowchart LR
-    subgraph Clients["客户端"]
-        A[Client Apps]
+flowchart TB
+    Client["业务客户端"]
+    Browser["管理员浏览器"]
+    Assets["Workers 静态资源 · public"]
+    DB[("Cloudflare D1")]
+    Upstream["OpenAI / Azure OpenAI / Claude"]
+
+    subgraph Worker["Cloudflare Worker · Hono"]
+        API["业务路由 /v1/*"]
+        Resolve["令牌鉴权 · 当前配额 · 原生渠道匹配"]
+        Pricing["价格选择 · 部署名映射"]
+        Provider["五类原生处理器"]
+        Transport["共享请求构造与转发 · 客户端背压 / 取消"]
+        Usage["旁路读取原生 usage · 判定完成状态"]
+        Billing["转发结束后写入 D1 流水并结算"]
+        Admin["管理 API · x-admin-token 鉴权"]
+        API --> Resolve --> Pricing --> Provider --> Transport
+        Transport -. "观察响应，不改写字节" .-> Usage
+        Usage --> Billing
     end
 
-    subgraph CF["Cloudflare Workers"]
-        B[AWSL One API]
-        D[(Cloudflare D1<br/>Database)]
-    end
-
-    subgraph Providers["AI 服务提供商"]
-        C1[Azure OpenAI]
-        C2[OpenAI]
-    end
-
-    A -->|API Request| B
-    B -->|Proxy| C1
-    B -->|Proxy| C2
-    B <-->|Read/Write| D
+    Browser --> Assets
+    Browser -->|"/api/admin/*"| Admin
+    Admin <-->|"渠道 / 令牌 / 定价 / 初始化"| DB
+    Client --> API
+    Resolve <-->|"读取令牌、配额和渠道"| DB
+    Pricing <-->|"读取全局价格"| DB
+    Transport <-->|"原生请求与响应"| Upstream
+    Transport -->|"原生状态、响应头与响应体"| Client
+    Billing -->|"总 / 日 / 月用量原子累计"| DB
 ```
 
-<details>
-<summary><h2>📁 项目结构</h2></summary>
+### 模块与路由
+
+| 模块 | 职责 |
+| --- | --- |
+| `src/providers/index.ts` | 注册业务路由，选取已定价渠道，处理可重试的 HTTP 状态 |
+| `src/providers/shared/channel-resolver.ts` | 校验令牌、配额和请求，筛选协议与模型匹配的渠道 |
+| `src/providers/shared/provider-registry.ts` | 将九种渠道类型映射到五类原生处理器；Azure 与 OpenAI 共用同协议处理器 |
+| `src/providers/shared/transport.ts` | 构造上游 URL/认证头，超时、取消、背压和原文转发 |
+| `src/providers/shared/sse.ts` 与用量工具 | 解析原生 SSE/JSON 用量与终止状态，不生成新协议响应 |
+| `src/billing.ts` | 价格选择、费用计算、转发结束后的单次结算 |
+| `src/admin/`、`src/db/` | 管理接口、数据库初始化 |
+| `frontend/` → `public/` | React 管理界面，构建后由 Workers 静态资源服务提供 |
+
+| 业务路由 | 允许的渠道类型 |
+| --- | --- |
+| `POST /v1/chat/completions`、`POST /v1/embeddings` | `openai`、`azure-openai` |
+| `POST /v1/messages` | `claude` |
+| `POST /v1/responses` | `openai-responses`、`azure-openai-responses` |
+| `POST /v1/images/generations` | `openai-image`、`azure-openai-image` |
+| `POST /v1/audio/speech` | `openai-audio`、`azure-openai-audio` |
+| `GET /v1/models` | 列出令牌可访问且已定价的具体模型 |
+
+### 转发与结算时序
+
+```mermaid
+sequenceDiagram
+    participant C as 客户端
+    participant R as 路由与渠道选择
+    participant T as 共享转发层
+    participant U as 上游服务
+    participant B as 用量观察与计费
+    participant D as D1
+    C->>R: 原生 API 请求
+    R->>D: 读取令牌、当前配额、渠道和价格
+    D-->>R: 配置与已消费额度
+    R->>T: 原生请求与渠道配置
+    T->>U: 替换认证头和部署名后发送
+    U-->>T: HTTP 状态与响应头
+    T-->>C: 保留上游状态与响应头
+    loop 客户端持续消费
+        U-->>T: 响应数据块
+        T->>B: 观察原生 usage / 终止事件
+        T-->>C: 原始响应字节
+    end
+    T->>B: 转发结束，允许结算
+    B->>D: 幂等写入一条流水，触发器同步更新配额
+```
+
+时序图展示已选渠道的成功转发。鉴权、配额或价格检查失败时不会调用上游；可重试的 HTTP 错误在响应交付客户端前最多尝试三个渠道。客户端取消会取消上游并结束观察；解析失败仍继续原文转发，已获得的真实用量在转发结束后结算，失败或截断不收成功请求固定费。
+
+配额采用请求后计费：请求前不预扣、不预留，因此并发或单次大请求可能超额。待结算流水也计入配额。D1 触发器原子更新总、日、月用量，周期以请求完成时的 UTC 为准。详细规则见[转发与计费约定](#转发与计费约定)。
+
+### 项目结构
 
 ```text
 awsl-one-api/
-├── src/                          # 源代码目录
-│   ├── admin/                    # 管理接口
-│   │   ├── channel_api.ts        # 频道管理 API
-│   │   ├── token_api.ts          # Token 管理 API
-│   │   ├── pricing_api.ts        # 定价管理 API
-│   │   ├── db_api.ts             # 数据库管理 API
-│   │   └── index.ts              # 管理接口路由
-│   ├── providers/                # AI 服务提供商
-│   │   ├── azure-openai-proxy.ts # Azure OpenAI 代理
-│   │   ├── openai-proxy.ts       # OpenAI 代理
-│   │   ├── claude-proxy.ts       # Claude 代理
-│   │   ├── openai-responses-proxy.ts # OpenAI Responses 代理
-│   │   ├── azure-openai-responses-proxy.ts # Azure Responses 代理
-│   │   └── index.ts              # 提供商路由
-│   ├── db/                       # 数据库相关
-│   ├── model/                    # 数据模型
-│   ├── constants.ts              # 常量定义
-│   ├── utils.ts                  # 工具函数
-│   └── index.ts                  # 主入口文件
-├── public/                       # 静态文件
-│   └── index.html                # Web 管理界面
-├── type.d.ts                     # 类型定义
-├── wrangler.toml                 # Cloudflare Workers 配置
-└── package.json                  # 项目配置
+├── src/
+│   ├── admin/                    # 渠道、令牌、定价、数据库管理 API
+│   ├── providers/
+│   │   ├── openai-proxy.ts       # Chat / Embeddings（含 Azure）
+│   │   ├── claude-proxy.ts       # 原生 Messages
+│   │   ├── openai-responses-proxy.ts # 原生 Responses（含 Azure）
+│   │   ├── openai-image-proxy.ts # 原生图片（含 Azure）
+│   │   ├── openai-audio-proxy.ts # 原生语音（含 Azure）
+│   │   ├── shared/              # 鉴权、路由、传输、SSE 与用量
+│   │   ├── models.ts            # 令牌可用模型列表
+│   │   └── index.ts             # 业务路由与渠道重试
+│   ├── billing.ts               # 请求结束后计费
+│   ├── schemas.ts               # 配置与请求校验
+│   ├── db/                      # D1 初始化
+│   ├── model/                   # 管理 API 的 OpenAPI 响应结构
+│   ├── constants.ts
+│   ├── utils.ts
+│   └── index.ts                 # Worker 入口、CORS、OpenAPI
+├── frontend/                    # React / Vite 管理界面源码
+├── public/                      # 前端构建产物
+├── tests/                       # 回归测试与隔离的 Workers/D1 集成测试
+├── .github/workflows/check.yml  # 自动检查，不部署
+├── type.d.ts                    # 共享类型
+├── wrangler.toml.template       # Worker 配置模板
+└── package.json
 ```
-
-</details>
 
 ## 🚀 快速开始
 
 ### 环境要求
 
-- Node.js 18+
+- Node.js 22.13+（回归测试使用内置 SQLite；CI 使用 Node.js 24）
 - pnpm
 - Cloudflare Workers 账户
 
@@ -82,6 +154,7 @@ awsl-one-api/
 
 ```bash
 pnpm install
+pnpm -C frontend install
 ```
 
 ### 配置环境
@@ -92,6 +165,7 @@ pnpm install
 name = "awsl-one-api"
 main = "src/index.ts"
 compatibility_date = "2025-04-28"
+compatibility_flags = ["enable_request_signal"]
 routes = [
     { pattern = "your-domain.com", custom_domain = true },
 ]
@@ -99,10 +173,14 @@ routes = [
 [vars]
 ADMIN_TOKEN = "your-secure-admin-token-here"
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [assets]
 directory = "public"
 binding = "ASSETS"
-run_worker_first = true
+run_worker_first = ["/api/*", "/v1/*"]
+not_found_handling = "single-page-application"
 
 [[d1_databases]]
 binding = "DB"
@@ -135,12 +213,12 @@ pnpm run deploy
 
 #### 初始化数据库
 
-首次部署后，需要通过 Web 界面初始化数据库：
+v0.0.4 使用新建的 D1 数据库。绑定新库后，通过管理台初始化。初始化接口遇到旧结构会返回 409，旧库数据保持原样。
 
 1. 访问 `https://your-domain.com`
 2. 使用管理员 Token 登录
 3. 切换到 **📊 数据库** 标签
-4. 点击 **🔄 初始化数据库** 按钮
+4. 点击 **初始化** 按钮
 
 #### 频道配置
 
@@ -318,6 +396,7 @@ curl https://your-domain.com/v1/responses \
 - `endpoint`: API 端点地址
 - `api_key`: API 密钥
 - `api_version`: API 版本（Azure OpenAI / Claude 可用；Azure Responses v1 请留空）
+- `priority` 与 `weight` 控制候选顺序。先尝试高优先级渠道，再按同级权重分流。默认分别为 `0` 与 `1`。
 - `deployment_mapper`: 模型名称映射关系（用于自定义模型名称映射）
 
 ### Token 配置
@@ -337,6 +416,33 @@ curl https://your-domain.com/v1/responses \
 - `name`: Token 名称，便于管理识别
 - `channel_keys`: 允许访问的频道列表，空数组表示允许所有频道
 - `total_quota`: 总配额（基础单位：1百万 token = $1.00）
+
+### 转发与计费约定
+
+- 仅转发原生协议：`/v1/chat/completions` 和 `/v1/embeddings` 使用 OpenAI/Azure OpenAI 渠道，`/v1/messages` 使用 Claude 渠道，Responses、语音和图片各自使用对应渠道。
+- 不再支持 `claude-to-openai` 协议转换。已有记录仍可在管理界面查看、修改或删除，但不会参与转发；请改配原生渠道并让客户端使用匹配的 API。
+- 请求前检查当前配额，请求结束后累计费用，不预扣、不预留额度。并发或单次大请求可能超过剩余额度，后续请求会被拦截。
+- 普通请求通过一次 D1 查询获取令牌、配额、可用渠道和全局定价。转发结束后以一次写入记下一条用量流水，同一事务更新令牌行的总、日、月用量。即时结算失败时保留待结算流水，额度检查会计入这部分费用，Cron 每五分钟重放一批。全部写入重试都失败时，错误日志会记录请求 ID，该笔费用无法自动补录。
+- 计价先查渠道配置，再查全局配置。每层先匹配精确的对外模型名、再匹配精确的部署名，最后按同一顺序查通配符。没有可用价格时返回 503。免费模型需显式配置零价格。
+- `cache` 用于缓存读取。Claude 可分别配置 `cache_write` 和 `cache_write_1h`。图片可分别配置 `image_input`、`image_cache` 和 `image_output`。可选费率缺省时回退到对应的基础费率。上游未细分缓存的图片输入时，只有能确认归类的用量使用专用费率。`request` 是每次成功的固定费用，1,000,000 内部单位对应 $1。
+- Responses 支持使用同一令牌、通过本代理创建的 `previous_response_id`，续请求固定到原渠道和上游账号，绑定保留 30 天。后台模式和 `conversation` 会在请求上游前返回 400。
+- 优先使用上游 usage；Responses 成功完成但缺失 usage 时、完整语音响应未提供 usage 时沿用估算。图片和语音 SSE 读取原生完成事件的 usage；截断、取消和错误流不估算，也不收成功请求固定费，但已收到的真实 usage 仍在转发结束后结算。其他缺失用量的成功响应只收取已配置的固定请求费并记录告警。HTTP 错误不计费。
+- 上游返回 429、500、502、503、504 时，最多尝试三个原生协议匹配的渠道。普通 4xx、网络结果不确定及已开始交付的流不会重放。响应头等待上限 60 秒，每次上游尝试总时限 10 分钟，客户端取消会传递给上游。
+- 已有配置需同步模板的 Cron 和 `enable_request_signal`，分别用于重放账单和接收客户端断开信号；见 [Cloudflare Request.signal 说明](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests)。网关拒绝上游重定向，避免将密钥转发到跳转地址。
+- OpenAI/Claude 的 endpoint 可填写主机或包含路径前缀的 `/v1/` 地址；以 `#` 结尾时按完整 URL 使用。Azure 传统 API 支持资源主机或 `/openai/` 前缀，填写 `/openai/v1/` 时使用 v1 路径；Azure Responses 默认使用 v1。配置的查询参数会保留。
+- 九种渠道共用原生请求构造与转发层；Azure 与 OpenAI 共用同协议的响应处理，仅 URL、认证和传统 Azure 图片的 model 字段按渠道处理。流式判断依据上游 Content-Type，不依赖客户端是否传入 `stream`。
+
+实现参考了 [New API 的结算生命周期](https://github.com/QuantumNous/new-api/blob/main/service/billing_session.go)、[渠道权重](https://github.com/QuantumNous/new-api/blob/main/model/ability.go)和[图片流用量处理](https://github.com/QuantumNous/new-api/blob/a2defd2a8256abe039e5295bd583aeb2d02f111f/relay/channel/openai/relay_image.go)和 [Magpie 的透传用量观察与终止识别](https://github.com/yetone/magpie/blob/fb2e11e288fafbc6f8eeffe44c0bba7a3e64f9ae/internal/gateway/sniff.go)。本项目保留原生响应字节，计费观察失败不阻断透传，结算等待转发结束。
+
+### 验证
+
+```bash
+pnpm check
+```
+
+`pnpm check` 依次运行回归测试、前后端构建、真实 Workers/D1 集成测试和前端 lint。也可分别运行 `pnpm test`、`pnpm build`、`pnpm test:worker`、`pnpm -C frontend lint`。
+
+回归测试使用内存 SQLite；集成测试通过 Miniflare 启动 workerd、隔离的临时 D1 和本地 HTTP 模拟上游，退出后清理状态。测试不读取现有 `wrangler.toml`，不访问生产数据库或真实模型。集成测试前需先构建前端。详细覆盖见 [测试说明](tests/README.md)。`pnpm deploy` 先构建再部署。
 
 ### 监控与统计
 

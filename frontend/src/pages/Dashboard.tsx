@@ -28,7 +28,6 @@ const providerLabels: Record<string, string> = {
   'openai-image': 'OpenAI Image',
   'azure-openai-image': 'Azure Image',
   claude: 'Claude',
-  'claude-to-openai': 'Claude Compat',
   'openai-responses': 'Responses',
   'azure-openai-responses': 'Azure Responses',
 }

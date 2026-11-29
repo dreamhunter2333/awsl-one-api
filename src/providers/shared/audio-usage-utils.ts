@@ -1,3 +1,8 @@
+import { checkoutUsageData } from "./openai-stream-utils"
+import { drainResponse, isEventStream } from "./transport"
+import { readSse } from "./sse"
+import { normalizeUsage } from "./usage-utils"
+
 const AUDIO_OUTPUT_TOKENS_PER_MINUTE = 1250
 const TEXT_TOKENS_PER_CHAR = 0.25
 const SPEECH_CHARS_PER_MINUTE = 750
@@ -29,7 +34,7 @@ const collectInputText = (input: unknown): string => {
     return ""
 }
 
-export const estimateAudioSpeechUsage = (requestBody: any): Usage | null => {
+const estimateAudioSpeechUsage = (requestBody: any): Usage | null => {
     const inputText = collectInputText(requestBody?.input).trim()
     if (!inputText) {
         return null
@@ -48,23 +53,49 @@ export const estimateAudioSpeechUsage = (requestBody: any): Usage | null => {
 }
 
 export const checkoutAudioSpeechUsage = async (
-    saveUsage: (usage: Usage) => Promise<void>,
+    tracker: UsageTracker,
     response: Response,
     requestBody: any,
 ): Promise<void> => {
     try {
+        if (isEventStream(response)) {
+            let completed = false
+            let failed = false
+            let usage: Usage | null = null
+            let estimated = false
+            try {
+                await readSse(response.body ?? undefined, async event => {
+                    if (event.type === "error" || event.error) { failed = true; tracker.fail() }
+                    const actual = normalizeUsage(event.usage)
+                    if (actual) usage = actual
+                    if (event.type === "speech.audio.done") completed = true
+                })
+                if (completed && !failed && !usage) {
+                    usage = estimateAudioSpeechUsage(requestBody)
+                    estimated = usage != null
+                }
+            } finally {
+                if (!completed) tracker.fail()
+                if (usage) await tracker.save(usage, estimated)
+            }
+            return
+        }
         const contentType = response.headers.get("content-type") || ""
-        if (!contentType.startsWith("audio/")) {
+        if (contentType.includes("application/json")) {
+            await checkoutUsageData(tracker, response)
             return
         }
 
+        await drainResponse(response)
+        if (!contentType.startsWith("audio/") && !contentType.startsWith("application/octet-stream")) return
         const estimatedUsage = estimateAudioSpeechUsage(requestBody)
         if (!estimatedUsage) {
             return
         }
 
-        await saveUsage(estimatedUsage)
+        await tracker.save(estimatedUsage, true)
     } catch (error) {
+        tracker.fail()
         console.error("Error logging audio usage data:", error)
     }
 }

@@ -1,7 +1,8 @@
+import { loadPricing } from "../billing";
 import { Context } from "hono";
 import { OpenAPIRoute } from 'chanfana';
-import { z } from 'zod';
-import { getJsonSetting, saveSetting } from "../utils";
+import { pricingSchema } from "../schemas";
+import { saveSetting } from "../utils";
 import { CONSTANTS } from "../constants";
 import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
 
@@ -11,26 +12,18 @@ export class PricingGetEndpoint extends OpenAPIRoute {
         tags: ['Admin API'],
         summary: 'Get global pricing configuration',
         responses: {
-            ...CommonSuccessfulResponse(z.record(z.object({
-                input: z.number(),
-                output: z.number(),
-                cache: z.number().optional(),
-                request: z.number().optional(),
-            }))),
+            ...CommonSuccessfulResponse(pricingSchema),
             ...CommonErrorResponse,
         },
     };
 
     async handle(c: Context<HonoCustomType>) {
-        const pricingConfig = await getJsonSetting<Record<string, ModelPricing>>(
-            c,
-            CONSTANTS.MODEL_PRICING_KEY
-        );
-
-        return {
-            success: true,
-            data: pricingConfig || {}
-        } as CommonResponse;
+        try {
+            return { success: true, data: await loadPricing(c) };
+        } catch (error) {
+            console.error("Global pricing unavailable", error);
+            return c.text("Invalid or unavailable global pricing configuration", 503);
+        }
     }
 }
 
@@ -43,12 +36,7 @@ export class PricingUpdateEndpoint extends OpenAPIRoute {
             body: {
                 content: {
                     'application/json': {
-                        schema: z.record(z.object({
-                            input: z.number(),
-                            output: z.number(),
-                            cache: z.number().optional(),
-                            request: z.number().optional(),
-                        })),
+                        schema: pricingSchema,
                     }
                 }
             }
@@ -60,7 +48,7 @@ export class PricingUpdateEndpoint extends OpenAPIRoute {
     };
 
     async handle(c: Context<HonoCustomType>) {
-        const body = await c.req.json<Record<string, ModelPricing>>();
+        const { body } = await this.getValidatedData<typeof this.schema>();
 
         await saveSetting(
             c,

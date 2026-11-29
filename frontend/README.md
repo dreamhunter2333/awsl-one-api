@@ -20,8 +20,8 @@ Modern React + Vite + TypeScript frontend for AWSL One API management platform.
 # Install dependencies
 pnpm install
 
-# Start development server
-pnpm dev
+# Start frontend development server against the local Worker
+VITE_API_BASE_URL=http://localhost:8787 pnpm dev
 
 # Build for production
 pnpm build
@@ -29,6 +29,8 @@ pnpm build
 # Preview production build
 pnpm preview
 ```
+
+Run these commands from `frontend/`. Start the backend separately with `pnpm dev` from the repository root after configuring `wrangler.toml`; use the port printed by Wrangler in `VITE_API_BASE_URL`. The Vite development server does not proxy API routes automatically.
 
 ## Project Structure
 
@@ -49,7 +51,7 @@ src/
 
 ## Environment Variables
 
-No environment variables required. The frontend communicates with the backend API at the same domain.
+By default, the frontend communicates with the backend API at the same origin. Set `VITE_API_BASE_URL` only when a separate API origin is needed; never put admin tokens or provider keys in build-time variables.
 
 ## Features
 
@@ -66,4 +68,4 @@ No environment variables required. The frontend communicates with the backend AP
 pnpm build
 ```
 
-The built files will be in the `dist` directory.
+The build runs TypeScript checks and writes static assets to `../public`, which Cloudflare Workers serves. See the [architecture and request flow](../README.md#系统架构) and [test guide](../tests/README.md).

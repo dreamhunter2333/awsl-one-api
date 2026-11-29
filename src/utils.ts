@@ -21,16 +21,6 @@ export const getJsonObjectValue = <T = any>(
 }
 
 
-export const getJsonSetting = async <T = any>(
-    c: Context<HonoCustomType>, key: string
-): Promise<T | null> => {
-    const value = await getSetting(c, key);
-    if (!value) {
-        return null;
-    }
-    return getJsonObjectValue<T>(value);
-}
-
 export const getSetting = async (
     c: Context<HonoCustomType>, key: string
 ): Promise<string | null> => {
@@ -61,7 +51,7 @@ export const saveSetting = async (
  * 支持 * 匹配任意字符
  * 例如: "claude-*" 匹配 "claude-opus-4", "*claude*" 匹配 "my-claude-model"
  */
-export const wildcardMatch = (pattern: string, str: string): boolean => {
+const wildcardMatch = (pattern: string, str: string): boolean => {
     // 精确匹配优先
     if (pattern === str) return true;
     // 没有通配符则不匹配
@@ -88,7 +78,7 @@ export const findDeploymentMapping = (
     if (!deploymentMapper) return null;
 
     // 1. 精确匹配优先
-    if (deploymentMapper[model]) {
+    if (Object.prototype.hasOwnProperty.call(deploymentMapper, model)) {
         return { pattern: model, deployment: deploymentMapper[model] };
     }
 

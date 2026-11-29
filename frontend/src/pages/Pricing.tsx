@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/api/client'
-import { PricingConfig } from '@/types'
+import { PricingConfig, PricingModel } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -23,18 +23,21 @@ import { PageContainer } from '@/components/ui/page-container'
 
 type EditMode = 'table' | 'json'
 
+type PricingRow = PricingModel & { model: string }
+
+const pricingFromRows = (rows: PricingRow[]): PricingConfig =>
+  Object.fromEntries(rows.filter(({ model }) => model.trim()).map(({ model, ...pricing }) => [model.trim(), pricing]))
+
 export function Pricing() {
   const [editMode, setEditMode] = useState<EditMode>('table')
   const [jsonValue, setJsonValue] = useState('')
-  const [pricingRows, setPricingRows] = useState<
-    Array<{ model: string; input: number; output: number; cache: number; request: number }>
-  >([])
+  const [pricingRows, setPricingRows] = useState<PricingRow[]>([])
   const [searchQuery, setSearchQuery] = useState('')
 
   const { addToast } = useToast()
   const queryClient = useQueryClient()
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useQuery({
     queryKey: ['pricing'],
     queryFn: async () => {
       const response = await apiClient.getPricing()
@@ -44,14 +47,7 @@ export function Pricing() {
 
   useEffect(() => {
     if (data) {
-      const rows = Object.entries(data).map(([model, pricing]) => ({
-        model,
-        input: pricing.input,
-        output: pricing.output,
-        cache: pricing.cache || 0,
-        request: pricing.request || 0,
-      }))
-      setPricingRows(rows)
+      setPricingRows(Object.entries(data).map(([model, pricing]) => ({ ...pricing, model })))
       setJsonValue(JSON.stringify(data, null, 2))
     }
   }, [data])
@@ -73,22 +69,7 @@ export function Pricing() {
     let config: PricingConfig
 
     if (editMode === 'table') {
-      if (pricingRows.length === 0) {
-        addToast('请至少添加一个模型定价', 'error')
-        return
-      }
-
-      config = {}
-      pricingRows.forEach((row) => {
-        if (row.model) {
-          config[row.model] = {
-            input: row.input || 0,
-            output: row.output || 0,
-            cache: row.cache || 0,
-            request: row.request || 0,
-          }
-        }
-      })
+      config = pricingFromRows(pricingRows)
     } else {
       try {
         config = JSON.parse(jsonValue)
@@ -103,29 +84,12 @@ export function Pricing() {
 
   const toggleEditMode = () => {
     if (editMode === 'table') {
-      const config: PricingConfig = {}
-      pricingRows.forEach((row) => {
-        if (row.model) {
-          config[row.model] = {
-            input: row.input || 0,
-            output: row.output || 0,
-            cache: row.cache || 0,
-            request: row.request || 0,
-          }
-        }
-      })
-      setJsonValue(JSON.stringify(config, null, 2))
+      setJsonValue(JSON.stringify(pricingFromRows(pricingRows), null, 2))
       setEditMode('json')
     } else {
       try {
-        const config = JSON.parse(jsonValue)
-        const rows = Object.entries(config).map(([model, pricing]: [string, unknown]) => ({
-          model,
-          input: (pricing as { input: number }).input || 0,
-          output: (pricing as { output: number }).output || 0,
-          cache: (pricing as { cache?: number }).cache || 0,
-          request: (pricing as { request?: number }).request || 0,
-        }))
+        const config = JSON.parse(jsonValue) as PricingConfig
+        const rows = Object.entries(config).map(([model, pricing]) => ({ ...pricing, model }))
         setPricingRows(rows)
         setEditMode('table')
       } catch {
@@ -135,17 +99,15 @@ export function Pricing() {
   }
 
   const addRow = () => {
-    setPricingRows([...pricingRows, { model: '', input: 0, output: 0, cache: 0, request: 0 }])
+    setPricingRows([...pricingRows, { model: '', input: 0, output: 0, cache: undefined, request: 0 }])
   }
 
   const removeRow = (index: number) => {
     setPricingRows(pricingRows.filter((_, i) => i !== index))
   }
 
-  const updateRow = (index: number, field: 'model' | 'input' | 'output' | 'cache' | 'request', value: string | number) => {
-    const newRows = [...pricingRows]
-    ;(newRows[index] as any)[field] = value
-    setPricingRows(newRows)
+  const updateRow = <K extends keyof PricingRow>(index: number, field: K, value: PricingRow[K]) => {
+    setPricingRows(rows => rows.map((row, i) => i === index ? { ...row, [field]: value } : row))
   }
 
   const filteredRows = pricingRows
@@ -165,7 +127,7 @@ export function Pricing() {
             {editMode === 'table' ? <FileJson className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
             <span className="hidden sm:inline ml-1">{editMode === 'table' ? 'JSON' : '表格'}</span>
           </Button>
-          <Button size="sm" onClick={handleSave} disabled={saveMutation.isPending}>
+          <Button size="sm" onClick={handleSave} disabled={saveMutation.isPending || isLoading || (isError && editMode === 'table')}>
             <Check className="h-4 w-4 mr-1" />
             保存
           </Button>
@@ -180,6 +142,8 @@ export function Pricing() {
           倍率表示相对成本，如输入倍率 30 = 每百万 token 消耗 $30 配额。`按次` 为固定扣费，同样使用该配额单位，例如 15000 = $0.015 / 次。
         </span>
       </div>
+
+      {isError && <p role="alert" className="mb-4 text-sm text-destructive">读取定价失败，可重试或切换到 JSON 修复。</p>}
 
       {editMode === 'table' ? (
         isLoading ? (
@@ -256,15 +220,16 @@ export function Pricing() {
                     />
                     <Input
                       type="number"
-                      value={row.cache}
-                      onChange={(e) => updateRow(row._i, 'cache', parseFloat(e.target.value) || 0)}
+                      value={row.cache ?? ''}
+                      placeholder="同输入"
+                      onChange={(e) => updateRow(row._i, 'cache', e.target.value === '' ? undefined : parseFloat(e.target.value))}
                       step="0.001"
                       min="0"
                       className="font-mono text-sm h-8"
                     />
                     <Input
                       type="number"
-                      value={row.request}
+                      value={row.request ?? 0}
                       onChange={(e) => updateRow(row._i, 'request', parseFloat(e.target.value) || 0)}
                       step="0.001"
                       min="0"
@@ -313,7 +278,7 @@ export function Pricing() {
               placeholder='{"gpt-4": {"input": 30, "output": 60, "cache": 3}, ...}'
             />
             <p className="text-xs text-muted-foreground">
-              格式：模型名称 → {"{"} input: 输入倍率, output: 输出倍率, cache: 缓存倍率 {"}"}
+              可选费率：cache_write、cache_write_1h、image_input、image_cache、image_output。
             </p>
           </div>
         </div>

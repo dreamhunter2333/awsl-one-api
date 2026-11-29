@@ -1,7 +1,3 @@
-type Variables = {
-    lang: string | undefined | null
-}
-
 type CloudflareBindings = {
     DB: D1Database;
     ASSETS: Fetcher;
@@ -10,7 +6,6 @@ type CloudflareBindings = {
 
 type HonoCustomType = {
     "Bindings": CloudflareBindings;
-    "Variables": Variables;
 }
 
 // 数据库表行的基础结构
@@ -30,6 +25,7 @@ type ApiTokenRow = BaseDbRow & {
     key: string;
     value: string; // JSON 字符串，解析后为 ApiTokenData 类型
     usage: number;
+    billing_id: string;
     daily_usage?: number;
     monthly_usage?: number;
 }
@@ -42,7 +38,6 @@ type ChannelType =
     | "azure-openai-image"
     | "openai-image"
     | "claude"
-    | "claude-to-openai"
     | "openai-responses"
     | "azure-openai-responses"
     | undefined
@@ -54,17 +49,11 @@ type ChannelConfig = {
     endpoint: string;
     api_key: string;
     api_version?: string;
+    priority?: number;
+    weight?: number;
     supported_models?: string[];
     deployment_mapper: Record<string, string>;
     model_pricing?: Record<string, ModelPricing>;
-}
-
-type ChannelConfigMap = {
-    [key: string]: ChannelConfig;
-}
-
-type OpenAIResponse = {
-    usage?: Usage
 }
 
 type Usage = {
@@ -72,11 +61,17 @@ type Usage = {
     completion_tokens?: number,
     total_tokens?: number,
     cached_tokens?: number,
+    cache_write_tokens?: number,
+    cache_write_1h_tokens?: number,
+    image_input_tokens?: number,
+    image_cached_tokens?: number,
+    image_output_tokens?: number,
 }
 
-type AwslKeyPayload = {
-    channel_key: string;
-    multipler: number | undefined | null;
+type UsageTracker = {
+    save: (usage: Usage, estimated?: boolean) => Promise<void>;
+    complete: () => Promise<void>;
+    fail: () => void;
 }
 
 type CommonResponse = {
@@ -89,6 +84,11 @@ type ModelPricing = {
     input: number;
     output: number;
     cache?: number;
+    cache_write?: number;
+    cache_write_1h?: number;
+    image_input?: number;
+    image_cache?: number;
+    image_output?: number;
     request?: number;
 }
 

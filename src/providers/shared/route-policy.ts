@@ -1,19 +1,12 @@
 export type RouteId = "chat-completions" | "messages" | "responses" | "audio-speech" | "image-generations" | "embeddings"
 
 type RoutePolicy = {
-    allowedTypes: ChannelType[] | null
+    allowedTypes: ChannelType[]
 }
 
-const TEXT_CHANNEL_TYPES: ChannelType[] = [
-    "openai",
-    "azure-openai",
-    "claude",
-    "claude-to-openai",
-]
-
 const ROUTE_POLICIES: Record<RouteId, RoutePolicy> = {
-    "chat-completions": { allowedTypes: TEXT_CHANNEL_TYPES },
-    "messages":         { allowedTypes: TEXT_CHANNEL_TYPES },
+    "chat-completions": { allowedTypes: ["openai", "azure-openai"] },
+    "messages":         { allowedTypes: ["claude"] },
     "responses":        { allowedTypes: ["openai-responses", "azure-openai-responses"] },
     "audio-speech":     { allowedTypes: ["openai-audio", "azure-openai-audio"] },
     "image-generations": { allowedTypes: ["openai-image", "azure-openai-image"] },

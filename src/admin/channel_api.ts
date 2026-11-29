@@ -1,6 +1,8 @@
 import { Context } from "hono"
-import { contentJson, OpenAPIRoute } from 'chanfana';
+import { OpenAPIRoute } from 'chanfana';
 import { z } from 'zod';
+
+import { channelConfigSchema } from "../schemas";
 
 import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
 
@@ -44,21 +46,7 @@ export class ChannelUpsertEndpoint extends OpenAPIRoute {
             body: {
                 content: {
                     'application/json': {
-                        schema: z.object({
-                            name: z.string().describe('Channel name'),
-                            type: z.string().describe('Channel type'),
-                            endpoint: z.string().describe('API endpoint'),
-                            api_key: z.string().describe('API key'),
-                            api_version: z.string().optional().describe('API version'),
-                            supported_models: z.array(z.string()).describe('Supported request model list'),
-                            deployment_mapper: z.record(z.string()).describe('Model deployment mapping'),
-                            model_pricing: z.record(z.object({
-                                input: z.number().describe('Input token price per 1000 tokens'),
-                                output: z.number().describe('Output token price per 1000 tokens'),
-                                cache: z.number().optional().describe('Cache token price per 1000 tokens'),
-                                request: z.number().optional().describe('Fixed request price'),
-                            })).optional().describe('Custom model pricing for this channel'),
-                        }),
+                        schema: channelConfigSchema,
                     },
                 },
             },
@@ -71,7 +59,7 @@ export class ChannelUpsertEndpoint extends OpenAPIRoute {
 
     async handle(c: Context<HonoCustomType>) {
         const { key } = c.req.param();
-        const config = await c.req.json<ChannelConfig>();
+        const { body: config } = await this.getValidatedData<typeof this.schema>();
 
         // Upsert channel config directly using SQL
         // excluded.value 指的是 INSERT 语句中要插入的新值

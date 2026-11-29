@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AppLayout } from './components/layout/AppLayout'
 import { Toaster } from './components/ui/toaster'
+import { setErrorHandlers } from './api/client'
 import { useAuthStore } from './store/auth'
 import { Dashboard } from './pages/Dashboard'
 import { Channels } from './pages/Channels'
@@ -36,7 +37,16 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function App() {
-  const { checkAuth } = useAuthStore()
+  const { checkAuth, logout, isAuthenticated } = useAuthStore()
+
+  useEffect(() => {
+    setErrorHandlers({ onUnauthorized: logout })
+    return () => setErrorHandlers({})
+  }, [logout])
+
+  useEffect(() => {
+    if (!isAuthenticated) queryClient.clear()
+  }, [isAuthenticated])
 
   useEffect(() => {
     checkAuth()

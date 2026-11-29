@@ -1,8 +1,10 @@
 import { Hono } from 'hono'
+import { HTTPException } from 'hono/http-exception'
 import { cors } from 'hono/cors';
 import { api as providerApi } from './providers'
 import { api as adminApi } from './admin'
 import { fromHono } from 'chanfana';
+import { settlePendingBilling } from './billing';
 
 const app = new Hono<HonoCustomType>()
 const openapi = fromHono(app, {
@@ -21,11 +23,19 @@ const openapi = fromHono(app, {
 openapi.use('/*', cors());
 // global error handler
 openapi.onError((err, c) => {
+  if (err instanceof HTTPException && err.status < 500) return err.getResponse()
   console.error(err)
-  return c.text(`${err.name} ${err.message}`, 500)
+  return c.text("Internal server error", 500)
 })
 
 openapi.route('/', providerApi)
 openapi.route('/', adminApi)
 
-export default app
+export default Object.assign(app, {
+  async scheduled(_event: ScheduledController, env: CloudflareBindings) {
+    await Promise.all([
+      settlePendingBilling(env.DB),
+      env.DB.prepare("DELETE FROM response_route WHERE created_at < datetime('now', '-30 days')").run(),
+    ]);
+  },
+});

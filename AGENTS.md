@@ -23,7 +23,8 @@
 - Channel types: use string literals (e.g., `openai-responses`, `azure-openai-responses`).
 
 ## Testing Guidelines
-- No dedicated test framework is currently configured.
+- `pnpm test` runs Node.js regression tests; `pnpm test:worker` runs isolated Workers/D1 integration tests after building the frontend.
+- `pnpm check` runs regression tests, builds, Workers/D1 integration tests, and frontend lint.
 - Use `pnpm -C frontend build` as a basic safety check for UI changes.
 - For backend changes, run `pnpm dev` and validate with the API Test page.
 
