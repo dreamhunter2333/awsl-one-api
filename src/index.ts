@@ -3,31 +3,10 @@ import { HTTPException } from 'hono/http-exception'
 import { cors } from 'hono/cors';
 import { api as providerApi } from './providers'
 import { api as adminApi } from './admin'
-import { fromHono, getReDocUI } from 'chanfana';
+import { fromHono } from 'chanfana';
 import { settlePendingBilling } from './billing';
 
 const app = new Hono<HonoCustomType>()
-const schemaUrl = '/api/openapi.json'
-
-function redocPage() {
-    return getReDocUI(schemaUrl)
-        .replace(/<link (?:rel="shortcut icon"|href="https:\/\/fonts\.googleapis\.com)[^>]*>/g, '')
-        .replace('</head>', `<link rel="icon" href="/mark.svg">
-            <link rel="stylesheet" href="/docs.css">
-            <script>
-              try {
-                const theme = localStorage.getItem('theme') ?? 'light'
-                if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
-              } catch {}
-            </script>
-        </head>`)
-        .replace('<body>', `<body><nav class="docs-bar">
-            <a href="/"><img src="/mark.svg" width="30" height="30" alt="">AWSL One API</a>
-            <a href="/api-test">API 测试</a>
-        </nav>`)
-}
-
-app.get('/api/redocs', c => c.html(redocPage()))
 
 const openapi = fromHono(app, {
   schema: {
@@ -37,8 +16,8 @@ const openapi = fromHono(app, {
     }
   },
   docs_url: '/api/docs',
-  redoc_url: null,
-  openapi_url: schemaUrl
+  redoc_url: '/api/redocs',
+  openapi_url: '/api/openapi.json'
 });
 
 // cors

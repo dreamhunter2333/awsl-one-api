@@ -4,7 +4,7 @@ const http = require('node:http');
 const { mkdtempSync, rmSync } = require('node:fs');
 const createRuntime = require('./runtime.cjs');
 const { Log } = require('miniflare');
-const { getSwaggerUI } = require('chanfana');
+const { getReDocUI, getSwaggerUI } = require('chanfana');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
@@ -103,9 +103,7 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
     assert.equal(page.status, 200);
     assert.match(await page.text(), /<div id="root">/);
     assert.equal(await (await call('/api/docs')).text(), getSwaggerUI('/api/openapi.json'));
-    const redoc = await (await call('/api/redocs')).text();
-    assert.match(redoc, /href="\/docs\.css"/);
-    assert.match(redoc, /\/api\/openapi\.json/);
+    assert.equal(await (await call('/api/redocs')).text(), getReDocUI('/api/openapi.json'));
     const spec = await (await call('/api/openapi.json')).json();
     assert.ok(spec.paths['/v1/messages']);
     assert.ok(spec.paths['/v1/embeddings']);
