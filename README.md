@@ -142,8 +142,8 @@ awsl-one-api/
 
 ### 环境要求
 
-- Node.js 22.13+（回归测试使用内置 SQLite；CI 使用 Node.js 24）
-- pnpm
+- Node.js 22.19+（回归测试使用内置 SQLite；CI 使用 Node.js 24）
+- pnpm 12.31.0
 - Cloudflare Workers 账户
 
 ### 安装依赖

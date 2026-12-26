@@ -1,13 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { mkdtempSync, rmSync, cpSync } = require('node:fs');
-const { buildSync } = require('esbuild');
-const { Miniflare, Log } = require('miniflare');
+const { mkdtempSync, rmSync } = require('node:fs');
+const createRuntime = require('./runtime.cjs');
+const { Log } = require('miniflare');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
-const root = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const sse = events => events.map(event => `data: ${JSON.stringify(event)}\r\n\r\n`).join('');
@@ -16,9 +15,6 @@ const chat = { choices: [{ message: { content: '原生转发' } }], usage: { pro
 
 test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, async t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'awsl-worker-test-'));
-  buildSync({ entryPoints: [path.join(root, 'src/index.ts')], bundle: true, format: 'esm',
-    platform: 'browser', target: 'es2022', outfile: path.join(directory, 'worker.js'), logLevel: 'silent' });
-  cpSync(path.join(root, 'public'), path.join(directory, 'public'), { recursive: true });
   let behavior = (_request, response) => response.end(JSON.stringify(chat));
   const received = [];
   const upstream = http.createServer(async (request, response) => {
@@ -30,25 +26,11 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
     response.setHeader('x-upstream-marker', 'native');
     behavior({ ...received.at(-1) }, response);
   });
-  const upstreamPort = await listen(upstream);
   let logs = '';
   class CapturedLog extends Log {
     log(message) { logs = (logs + message + '\n').slice(-3000); }
   }
-  const runtime = new Miniflare({
-    name: 'awsl-local-integration', rootPath: directory, modulesRoot: directory,
-    modules: true, scriptPath: path.join(directory, 'worker.js'),
-    compatibilityDate: '2025-04-28', compatibilityFlags: ['enable_request_signal'],
-    unsafeDirectSockets: [{ host: '127.0.0.1', port: 0 }],
-    bindings: { ADMIN_TOKEN: 'local-admin' },
-    d1Databases: { DB: '00000000-0000-0000-0000-000000000001' },
-    d1Persist: path.join(directory, 'state'), log: new CapturedLog(), cf: false,
-    assets: {
-      directory: path.join(directory, 'public'),
-      routerConfig: { has_user_worker: true, static_routing: { user_worker: ['/api/*', '/v1/*'] } },
-      assetConfig: { not_found_handling: 'single-page-application' },
-    },
-  });
+  const runtime = createRuntime(directory, 'local-admin', { log: new CapturedLog() });
   t.after(async () => {
     try { await runtime.dispose(); }
     finally {
@@ -57,6 +39,7 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  const upstreamPort = await listen(upstream);
   const assetBase = (await runtime.ready).origin;
   const base = (await runtime.unsafeGetDirectURL()).origin;
   async function call(route, body, options = {}) {
@@ -590,18 +573,13 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
 
 test('isolated scheduled Worker replays pending charges once for the original UTC period', async t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'awsl-cron-test-'));
-  buildSync({ entryPoints: [path.join(root, 'src/index.ts')], bundle: true, format: 'esm', platform: 'browser',
-    target: 'es2022', outfile: path.join(directory, 'worker.js'), logLevel: 'silent' });
-  const cron = new Miniflare({
-    modules: true, scriptPath: path.join(directory, 'worker.js'), modulesRoot: directory,
-    compatibilityDate: '2025-04-28', unsafeTriggerHandlers: true, cf: false,
-    d1Databases: ['DB'], bindings: { ADMIN_TOKEN: 'local-admin' },
-  });
+  const cron = createRuntime(directory, 'local-admin', { scheduled: true });
   t.after(async () => {
     try { await cron.dispose(); }
     finally { rmSync(directory, { recursive: true, force: true }); }
   });
-  const init = await cron.dispatchFetch('http://local.test/api/admin/db_initialize', {
+  const base = (await cron.ready).origin;
+  const init = await fetch(base + '/api/admin/db_initialize', {
     method: 'POST', headers: { 'x-admin-token': 'local-admin' },
   });
   assert.equal(init.status, 200);
@@ -610,10 +588,13 @@ test('isolated scheduled Worker replays pending charges once for the original UT
   await db.prepare(`INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at)
     VALUES ('queued-billing-test', 'cron-id', 'openai', 'public-model', 7, 0, '2025-01-31T23:59:00Z')`).run();
   assert.equal((await db.prepare("SELECT usage FROM token_quota WHERE key = 'cron-token'").first()).usage, 7);
-  for (let i = 0; i < 2; i++) {
-    const schedule = await cron.dispatchFetch('http://local.test/cdn-cgi/handler/scheduled?cron=' + encodeURIComponent('*/5 * * * *'));
-    assert.equal(schedule.status, 200, await schedule.text());
-  }
+  const worker = await cron.getWorker();
+  const trigger = async () => {
+    const result = await worker.scheduled({ cron: '*/5 * * * *' });
+    assert.equal(result.outcome, 'ok');
+  };
+  await trigger();
+  await trigger();
   const ledger = await db.prepare("SELECT settled_at FROM billing_event WHERE id = 'queued-billing-test'").first();
   assert.ok(ledger.settled_at);
   assert.equal((await db.prepare("SELECT usage FROM api_token WHERE key = 'cron-token'").first()).usage, 7);
@@ -625,9 +606,7 @@ test('isolated scheduled Worker replays pending charges once for the original UT
     VALUES ('current-charge', 'cron-id', 'openai', 'public-model', 5, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), datetime('now'))`).run();
   await db.prepare(`INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at)
     VALUES ('second-late-charge', 'cron-id', 'openai', 'public-model', 4, 0, '2025-01-31T23:59:10Z')`).run();
-  const url = 'http://local.test/cdn-cgi/handler/scheduled?cron=' + encodeURIComponent('*/5 * * * *');
-  const results = await Promise.all([cron.dispatchFetch(url), cron.dispatchFetch(url)]);
-  for (const result of results) assert.equal(result.status, 200, await result.text());
+  await Promise.all([trigger(), trigger()]);
   assert.deepEqual(await db.prepare("SELECT usage, daily_usage, monthly_usage FROM token_quota WHERE key = 'cron-token'").first(),
     { usage: 16, daily_usage: 5, monthly_usage: 5 });
 

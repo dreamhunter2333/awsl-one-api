@@ -1,9 +1,8 @@
 const http = require('node:http');
-const { mkdtempSync, rmSync, cpSync } = require('node:fs');
+const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
-const { buildSync } = require('esbuild');
-const { Miniflare } = require('miniflare');
+const createRuntime = require('../tests/runtime.cjs');
 
 const directory = mkdtempSync(path.join(tmpdir(), 'awsl-e2e-'));
 let runtime;
@@ -47,15 +46,7 @@ async function main() {
   });
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
   const endpoint = `http://127.0.0.1:${upstream.address().port}`;
-  buildSync({ entryPoints: ['src/index.ts'], bundle: true, format: 'esm', platform: 'browser', target: 'es2022', outfile: path.join(directory, 'worker.js'), logLevel: 'silent' });
-  cpSync('public', path.join(directory, 'public'), { recursive: true });
-  runtime = new Miniflare({
-    name: 'awsl-e2e', rootPath: directory, modulesRoot: directory, modules: true,
-    scriptPath: path.join(directory, 'worker.js'), compatibilityDate: '2025-04-28', compatibilityFlags: ['enable_request_signal'],
-    unsafeDirectSockets: [{ host: '127.0.0.1', port: 0 }],
-    bindings: { ADMIN_TOKEN: 'e2e-admin' }, d1Databases: { DB: 'e2e-local' }, d1Persist: path.join(directory, 'state'), cf: false,
-    assets: { directory: path.join(directory, 'public'), routerConfig: { has_user_worker: true, static_routing: { user_worker: ['/api/*', '/v1/*'] } }, assetConfig: { not_found_handling: 'single-page-application' } },
-  });
+  runtime = createRuntime(directory, 'e2e-admin');
   const assets = (await runtime.ready).origin;
   const worker = (await runtime.unsafeGetDirectURL()).origin;
   async function seed(route, data) {
