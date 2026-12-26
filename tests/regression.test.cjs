@@ -200,6 +200,8 @@ test('URL prefixes and API-version paths are retained without duplicate v1', asy
     ['openai', 'https://mock.invalid/gateway/v1/', '/v1/chat/completions', '/gateway/v1/chat/completions'],
     ['openai', 'https://mock.invalid/exact#', '/v1/chat/completions', '/exact'],
     ['azure-openai-responses', 'https://mock.invalid/gateway/openai/v1/', '/v1/responses', '/gateway/openai/v1/responses'],
+    ['azure-openai-responses', 'https://mock.invalid/openai/responses', '/v1/responses', '/openai/v1/responses'],
+    ['azure-openai-responses', 'https://mock.invalid/gateway/openai/v1/responses/', '/v1/responses', '/gateway/openai/v1/responses'],
   ]) {
     const env = await fixture(t, [config(type, { endpoint })]);
     global.fetch = async req => { assert.equal(new URL(req.url).pathname, expected); return chatResponse(); };
@@ -629,6 +631,8 @@ test('Azure endpoints share correct deployment/v1 paths, queries, model rules an
     ['azure-openai-image', 'https://mock.invalid/prefix/openai/v1/?custom=1', '/v1/images/generations', '/prefix/openai/v1/images/generations', true],
     ['azure-openai-image', 'https://mock.invalid/exact?custom=1#', '/v1/images/generations', '/exact', true],
     ['azure-openai-responses', 'https://mock.invalid/prefix/openai/?custom=1', '/v1/responses', '/prefix/openai/v1/responses', true],
+    ['azure-openai-responses', 'https://mock.invalid/prefix/openai/responses?custom=1', '/v1/responses', '/prefix/openai/v1/responses', true],
+    ['azure-openai-responses', 'https://mock.invalid/prefix/openai/responses?custom=1#', '/v1/responses', '/prefix/openai/responses', true],
   ]) {
     const env = await fixture(t, [config(type, { endpoint, api_version: 'test-version', deployment_mapper: { 'test-model': 'deploy name' } })]);
     global.fetch = async req => {

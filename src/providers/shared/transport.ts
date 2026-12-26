@@ -43,10 +43,11 @@ export const buildUpstreamRequest = (
     const url = new URL(config.endpoint);
     const basePath = url.pathname.replace(/\/$/, "");
     const exact = config.endpoint.endsWith("#");
-    const v1 = config.type === "azure-openai-responses" || basePath.endsWith("/openai/v1");
+    const responses = config.type === "azure-openai-responses";
+    const v1 = responses || basePath.endsWith("/openai/v1");
     if (!exact) {
         const operation = pathname.replace(/^\/v1\//, "");
-        const base = basePath.replace(/\/openai(?:\/v1)?$/, "");
+        const base = basePath.replace(responses ? /\/openai(?:\/v1)?(?:\/responses)?$/ : /\/openai(?:\/v1)?$/, "");
         url.pathname = v1
             ? `${base}/openai/v1/${operation}`
             : `${base}/openai/deployments/${encodeURIComponent(body.model)}/${operation}`;

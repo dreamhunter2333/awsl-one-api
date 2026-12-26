@@ -449,7 +449,7 @@ curl https://your-domain.com/v1/responses \
 - 优先使用上游 usage；Responses 成功完成但缺失 usage 时、完整语音响应未提供 usage 时沿用估算。图片和语音 SSE 读取原生完成事件的 usage；截断、取消和错误流不估算，也不收成功请求固定费，但已收到的真实 usage 仍在转发结束后结算。其他缺失用量的成功响应只收取已配置的固定请求费并记录告警。HTTP 错误不计费。
 - 上游返回 429、500、502、503、504 时，最多尝试三个原生协议匹配的渠道。普通 4xx、网络结果不确定及已开始交付的流不会重放。响应头等待上限 60 秒，每次上游尝试总时限 10 分钟，客户端取消会传递给上游。
 - 已有配置需同步模板的 Cron 和 `enable_request_signal`，分别用于重放账单和接收客户端断开信号；见 [Cloudflare Request.signal 说明](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests)。网关拦截上游重定向并返回 502，避免将密钥转发到跳转地址。
-- OpenAI/Claude 的 endpoint 可填写主机或包含路径前缀的 `/v1/` 地址；以 `#` 结尾时按完整 URL 使用。Azure 传统 API 支持资源主机或 `/openai/` 前缀，填写 `/openai/v1/` 时使用 v1 路径；Azure Responses 默认使用 v1。配置的查询参数会保留。
+- OpenAI/Claude 的 endpoint 可填写主机或包含路径前缀的 `/v1/` 地址；以 `#` 结尾时按完整 URL 使用。Azure 传统 API 支持资源主机或 `/openai/` 前缀，填写 `/openai/v1/` 时使用 v1 路径；Azure Responses 推荐填写资源主机，已有的 `/openai/responses` 和 `/openai/v1/responses` 路径也会归一到 v1。配置的查询参数会保留，路径以 `#` 结尾时按原地址转发。
 - 九种渠道共用原生请求构造与转发层；Azure 与 OpenAI 共用同协议的响应处理，仅 URL、认证和传统 Azure 图片的 model 字段按渠道处理。流式判断依据上游 Content-Type，不依赖客户端是否传入 `stream`。
 
 实现参考了 [New API 的结算生命周期](https://github.com/QuantumNous/new-api/blob/main/service/billing_session.go)、[渠道权重](https://github.com/QuantumNous/new-api/blob/main/model/ability.go)和[图片流用量处理](https://github.com/QuantumNous/new-api/blob/a2defd2a8256abe039e5295bd583aeb2d02f111f/relay/channel/openai/relay_image.go)和 [Magpie 的透传用量观察与终止识别](https://github.com/yetone/magpie/blob/fb2e11e288fafbc6f8eeffe44c0bba7a3e64f9ae/internal/gateway/sniff.go)。本项目保留原生响应字节，计费观察失败不阻断透传，结算等待转发结束。

@@ -25,7 +25,8 @@ export const channelConfigSchema = z.object({
         "openai-audio", "azure-openai-audio",
         "openai-image", "azure-openai-image",
     ]),
-    endpoint: z.string().url().regex(/^https?:\/\//, "Endpoint must use HTTP or HTTPS").meta({ format: "uri" }),
+    endpoint: z.string().url().regex(/^https?:\/\//, "Endpoint must use HTTP or HTTPS").meta({ format: "uri" })
+        .describe("Base URL. Azure Responses accepts the resource host or a path ending in /openai/responses or /openai/v1/responses and uses v1. End with # to keep an exact path."),
     api_key: nonBlank,
     api_version: z.string().optional(),
     priority: z.number().int().min(-1000).max(1000).optional(),
