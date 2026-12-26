@@ -20,6 +20,17 @@ const openapi = fromHono(app, {
   openapi_url: '/api/openapi.json'
 });
 
+openapi.registry.registerComponent("securitySchemes", "AdminToken", {
+  type: "apiKey", in: "header", name: "x-admin-token",
+})
+openapi.registry.registerComponent("securitySchemes", "BearerAuth", {
+  type: "http", scheme: "bearer",
+  description: "Authorization takes precedence over x-api-key. Bare tokens are also accepted.",
+})
+openapi.registry.registerComponent("securitySchemes", "ApiKey", {
+  type: "apiKey", in: "header", name: "x-api-key",
+})
+
 // cors
 openapi.use('/*', cors());
 // global error handler

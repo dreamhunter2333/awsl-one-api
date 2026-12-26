@@ -3,15 +3,24 @@ import { OpenAPIRoute } from 'chanfana';
 import { z } from 'zod';
 
 import db from "../db"
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, textError } from "../model";
+
+const dbObject = z.object({ name: z.string(), exists: z.boolean() });
+const count = z.number().int().nonnegative().nullable();
+const dbStatus = z.object({
+    version: z.string().nullable(),
+    expectedVersion: z.string(),
+    isCurrent: z.boolean(),
+    tables: z.array(dbObject),
+    usageIndexes: z.array(dbObject),
+    counts: z.object({ channels: count, tokens: count, settings: count, pendingBilling: count }),
+});
 
 export class DBInitializeEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
-        responses: {
-            ...CommonSuccessfulResponse(z.string()),
-            ...CommonErrorResponse,
-        },
+        ...adminOperation,
+        summary: "Initialize or upgrade the database",
+        responses: { ...adminResponses({ data: z.string() }), 409: textError("Unsupported database version") },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -23,11 +32,9 @@ export class DBInitializeEndpoint extends OpenAPIRoute {
 
 export class DBStatusEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
-        responses: {
-            ...CommonSuccessfulResponse(z.any()),
-            ...CommonErrorResponse,
-        },
+        ...adminOperation,
+        summary: "Get database version, tables, indexes and counts",
+        responses: adminResponses({ data: dbStatus }),
     };
 
     async handle(c: Context<HonoCustomType>) {

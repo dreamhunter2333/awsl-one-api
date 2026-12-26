@@ -4,13 +4,13 @@ import { z } from 'zod';
 
 import { channelConfigSchema } from "../schemas";
 
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, jsonBody, validationError } from "../model";
 
 export class ChannelKeysEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"],
+        ...adminOperation,
         summary: "List channel keys for token permissions",
-        responses: { ...CommonSuccessfulResponse(z.array(z.string())), ...CommonErrorResponse },
+        responses: adminResponses({ data: z.array(z.string()) }),
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -22,17 +22,16 @@ export class ChannelKeysEndpoint extends OpenAPIRoute {
 // 获取所有 Channel 配置
 export class ChannelGetEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Get all channel configurations',
-        responses: {
-            ...CommonSuccessfulResponse(z.array(z.object({
+        responses: adminResponses({
+            data: z.array(z.object({
                 key: z.string(),
-                value: z.string(),
+                value: z.string().nullable().describe("Serialized configuration JSON"),
                 created_at: z.string(),
                 updated_at: z.string(),
-            }))),
-            ...CommonErrorResponse,
-        },
+            })),
+        }),
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -50,24 +49,15 @@ export class ChannelGetEndpoint extends OpenAPIRoute {
 // 创建或更新 Channel 配置
 export class ChannelUpsertEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Create or update channel configuration',
         request: {
             params: z.object({
                 key: z.string().describe('Channel key'),
             }),
-            body: {
-                content: {
-                    'application/json': {
-                        schema: channelConfigSchema,
-                    },
-                },
-            },
+            body: jsonBody(channelConfigSchema),
         },
-        responses: {
-            ...CommonSuccessfulResponse(z.boolean()),
-            ...CommonErrorResponse,
-        },
+        responses: { ...adminResponses({ data: z.boolean() }), 400: validationError },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -99,17 +89,14 @@ export class ChannelUpsertEndpoint extends OpenAPIRoute {
 // 删除 Channel 配置
 export class ChannelDeleteEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Delete channel configuration',
         request: {
             params: z.object({
                 key: z.string().describe('Channel key'),
             }),
         },
-        responses: {
-            ...CommonSuccessfulResponse(z.boolean()),
-            ...CommonErrorResponse,
-        },
+        responses: adminResponses({ data: z.boolean() }),
     };
 
     async handle(c: Context<HonoCustomType>) {

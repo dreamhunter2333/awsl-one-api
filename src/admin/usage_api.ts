@@ -1,15 +1,15 @@
 import { OpenAPIRoute } from "chanfana";
 import type { Context } from "hono";
 import { z } from "zod";
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, badRequest, validationError } from "../model";
 import { logs, report, type UsageReport, type UsageLogs } from "../usage";
 
-const period = z.object({ days: z.enum(["1", "7", "30"]).optional() });
+const period = z.object({ days: z.enum(["1", "7", "30"]).optional().describe("UTC window in days, defaults to 7") });
 const field = z.string().min(1).max(512).optional();
 const filters = period.extend({
-    channel: field, model: field, token: field,
+    channel: field, model: field, token: field.describe("Stable token ID"),
     status: z.enum(["pending", "settled", "estimated"]).optional(),
-    bucket: z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2})?$/).optional(),
+    bucket: z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2})?$/).optional().describe("UTC bucket within the window, YYYY-MM-DDTHH for 1 day, YYYY-MM-DD otherwise"),
     page: z.string().regex(/^[1-9]\d{0,5}$/).optional(),
 });
 
@@ -30,9 +30,9 @@ const tokenCount = tokenFields.map(key => `coalesce(json_extract(usage, '$.${key
 
 export class UsageEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"], summary: "Billing trends and top costs by channel and model (UTC)",
+        ...adminOperation, summary: "Billing trends and top costs by channel and model (UTC)",
         request: { query: period },
-        responses: { ...CommonSuccessfulResponse(report), ...CommonErrorResponse },
+        responses: { ...adminResponses({ data: report }), 400: validationError },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -71,9 +71,9 @@ export class UsageEndpoint extends OpenAPIRoute {
 
 export class UsageLogEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"], summary: "Search billing events without disclosing API keys",
+        ...adminOperation, summary: "Search billing events without disclosing API keys",
         request: { query: filters },
-        responses: { ...CommonSuccessfulResponse(logs), ...CommonErrorResponse },
+        responses: { ...adminResponses({ data: logs }), 400: badRequest },
     };
 
     async handle(c: Context<HonoCustomType>) {

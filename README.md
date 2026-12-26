@@ -481,8 +481,8 @@ pnpm check
 
 ### 安全性
 
-- **Token 认证**：所有 API 调用需要有效的 Bearer Token
-- **管理员认证**：管理接口使用独立的管理员 Token
+- **Token 认证**：代理请求使用 `Authorization: Bearer <token>` 或 `x-api-key`，同时提供时优先读取 Authorization。`GET /v1/models` 未携带凭证时返回空列表。
+- **管理员认证**：管理接口使用独立的 `x-admin-token`，可用 `GET /api/admin/auth` 验证。
 - **CORS 支持**：配置跨域访问策略
 
 ### 管理控制台
@@ -493,7 +493,7 @@ pnpm check
 
 ### API 文档
 
-部署后可访问以下地址查看完整 API 文档：
+Swagger UI 和 ReDoc 使用同一份 OpenAPI 3.1 文档。代理请求示例中的 `your-model` 需要替换为令牌可用的模型。文档描述网关校验的字段，其他原生字段由上游校验。
 
 - Swagger UI: `https://your-domain.com/api/docs`
 - ReDoc: `https://your-domain.com/api/redocs`

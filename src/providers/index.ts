@@ -1,6 +1,8 @@
 import { Context, Hono } from "hono"
-import { contentJson, fromHono, OpenAPIRoute } from 'chanfana';
+import { fromHono, OpenAPIRoute } from 'chanfana';
 import { z } from "zod";
+import { jsonBody, proxySecurity } from "../model";
+import { proxyRequestSchema } from "../schemas";
 
 import { resolveChannel, selectChannels } from "./shared/channel-resolver"
 import { routes } from "./shared/provider-registry"
@@ -11,22 +13,62 @@ import { ModelsEndpoint } from "./models"
 
 export const api = fromHono(new Hono<HonoCustomType>())
 
+const headers = z.object({
+    "anthropic-version": z.string().optional(),
+    "anthropic-beta": z.string().optional(),
+    "openai-beta": z.string().optional(),
+});
+const responseRequest = proxyRequestSchema.extend({
+    previous_response_id: z.string().min(1).max(256).nullish().describe("Must belong to the same token and channel."),
+    background: z.unknown().meta({ not: { const: true } }).optional(),
+    conversation: z.null().optional(),
+});
+const upstreamError = (description: string) => ({
+    description,
+    content: {
+        "text/plain": { schema: z.string() },
+        "application/json": { schema: z.unknown() },
+        "*/*": { schema: z.unknown() },
+    },
+});
+
 class UnifiedProxyEndpoint extends OpenAPIRoute {
-    schema = {
-        tags: ['OpenAI Proxy'],
-        request: {
-            headers: z.object({
-                'Authorization': z.string().optional().describe("Token for authentication (OpenAI format)"),
-                'x-api-key': z.string().optional().describe("API key for authentication (Claude format)"),
-            }),
-            body: contentJson(z.any()),
-        },
-        responses: {
-            200: {
-                description: 'Successful response',
+    getSchema() {
+        const path = this.params.route;
+        const route = routes.get(path)!;
+        const audio = path === "/v1/audio/speech";
+        const binary = { schema: z.string().meta({ format: "binary" }) };
+        return {
+            tags: ["Model API"],
+            summary: route.summary,
+            security: proxySecurity,
+            description: "Forwards native JSON without protocol conversion. The upstream validates provider-specific fields. Compatible channels: " + route.types.join(", "),
+            request: {
+                headers,
+                body: jsonBody((route.responses ? responseRequest : proxyRequestSchema).meta({
+                    example: { model: "your-model", ...route.example },
+                })),
             },
-        },
-    };
+            responses: {
+                200: {
+                    description: "Native upstream response",
+                    content: {
+                        ...(audio ? { "audio/mpeg": binary, "audio/*": binary, "application/octet-stream": binary } : {}),
+                        "application/json": { schema: z.unknown() },
+                        "text/event-stream": { schema: z.string() },
+                        "*/*": { schema: z.unknown() },
+                    },
+                },
+                400: upstreamError("Invalid request, unsupported model or invalid response reference"),
+                401: upstreamError("Missing or invalid token"),
+                402: upstreamError("Quota exceeded"),
+                500: upstreamError("Internal server error"),
+                502: upstreamError("Request cancelled or upstream connection failed"),
+                503: upstreamError("Routing, pricing or channel unavailable"),
+                default: upstreamError("Other upstream status and body, forwarded unchanged"),
+            },
+        };
+    }
 
     async handle(c: Context<HonoCustomType>) {
         const route = routes.get(c.req.path);

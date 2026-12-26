@@ -1,10 +1,10 @@
 # 本地验证
 
-运行 `pnpm check` 完成回归、构建、Workers/D1 和 lint 检查；运行 `pnpm test:e2e` 完成浏览器端到端测试。需要 Node.js 22.13+，并先安装根目录及 frontend 的依赖。整个流程只使用合成凭证、本地模拟上游和隔离数据库，不提交代码、不部署，也不调用真实模型。
+运行 `pnpm check` 完成回归、构建、Workers/D1 和 lint 检查；运行 `pnpm test:e2e` 完成浏览器端到端测试。需要 Node.js 22.19+，并先安装根目录及 frontend 的依赖。整个流程只使用合成凭证、本地模拟上游和隔离数据库，不提交代码、不部署，也不调用真实模型。
 
 | 命令 | 范围 |
 | --- | --- |
-| `pnpm test` | 实际 Hono 路由、内存 SQLite、故障注入和前端 API 客户端 |
+| `pnpm test` | OpenAPI 契约、实际 Hono 路由、内存 SQLite、故障注入和前端 API 客户端 |
 | `pnpm build` | 后端 TypeScript、前端 TypeScript 与 Vite 构建 |
 | `pnpm test:worker` | 实际 workerd、D1、HTTP/SSE/二进制响应及静态资源；需先 build |
 | `pnpm -C frontend lint` | 前端静态检查 |
@@ -13,6 +13,8 @@
 | `pnpm test:e2e:ui` | Playwright 交互式调试 |
 
 回归测试保留输入边界、故障注入、背压、计费规则和前端客户端行为；Workers/D1 集成测试集中验证九类渠道的完整转发、认证头隔离和真实运行时生命周期。相同渠道的基础透传断言只在集成测试维护。
+
+`tests/openapi.test.cjs` 从实际路由读取 OpenAPI 3.1 文档，使用 Ajv 校验管理接口的请求和响应，并检查各代理的鉴权、原生参数、错误码与媒体类型。测试使用隔离数据库。
 
 自动测试覆盖以下场景。
 

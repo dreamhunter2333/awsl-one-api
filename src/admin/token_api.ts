@@ -4,27 +4,26 @@ import { Context } from "hono"
 import { OpenAPIRoute } from 'chanfana';
 import { z } from 'zod';
 
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, badRequest, jsonBody, textError } from "../model";
 
-import { tokenDataSchema } from "../schemas";
+import { newTokenDataSchema, tokenDataSchema } from "../schemas";
 
 // Token 列表 API
 export class TokenListEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Get all tokens',
-        responses: {
-            ...CommonSuccessfulResponse(z.array(z.object({
+        responses: adminResponses({
+            data: z.array(z.object({
                 key: z.string(),
-                value: z.string(),
+                value: z.string().nullable().describe("Serialized configuration JSON"),
                 usage: z.number(),
-                daily_usage: z.number().optional(),
-                monthly_usage: z.number().optional(),
+                daily_usage: z.number(),
+                monthly_usage: z.number(),
                 created_at: z.string(),
                 updated_at: z.string(),
-            }))),
-            ...CommonErrorResponse,
-        },
+            })),
+        }),
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -43,23 +42,17 @@ export class TokenListEndpoint extends OpenAPIRoute {
 // Token 创建/更新 API (Upsert)
 export class TokenUpsertEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Create or update a token',
         request: {
             params: z.object({
                 key: z.string(),
             }),
-            body: {
-                content: {
-                    'application/json': {
-                        schema: tokenDataSchema,
-                    },
-                },
-            },
+            body: jsonBody(tokenDataSchema),
         },
         responses: {
-            ...CommonSuccessfulResponse(z.boolean()),
-            ...CommonErrorResponse,
+            ...adminResponses({ data: z.boolean() }),
+            400: badRequest, 409: textError("Database upgrade required"),
         },
     };
 
@@ -71,15 +64,19 @@ export class TokenUpsertEndpoint extends OpenAPIRoute {
 }
 
 const writeSchema = z.union([
-    z.object({ key: z.string().min(1), config: tokenDataSchema }).strict(),
+    z.object({ key: z.string().min(1), config: newTokenDataSchema }).strict(),
     z.object({ id: z.string().min(1), config: tokenDataSchema }).strict(),
 ]);
 
 export class TokenWriteEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"], summary: "Create a token or update by stable ID",
-        request: { body: { content: { "application/json": { schema: writeSchema } } } },
-        responses: { ...CommonSuccessfulResponse(z.boolean()), ...CommonErrorResponse },
+        ...adminOperation, summary: "Create a token or update by stable ID",
+        request: { body: jsonBody(writeSchema) },
+        responses: {
+            ...adminResponses({ data: z.boolean() }),
+            400: badRequest, 404: textError("Token not found"),
+            409: textError("Token already exists or database upgrade required"),
+        },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -135,18 +132,19 @@ async function writeToken(c: Context<HonoCustomType>, body: z.infer<typeof token
 
 // Token 重置额度 API
 export class TokenResetUsageEndpoint extends OpenAPIRoute {
-    protected column: "key" | "billing_id" = "key";
+    protected get column(): "key" | "billing_id" { return "key"; }
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Reset token usage to zero',
         request: {
             params: z.object({
-                key: z.string(),
+                key: z.string().describe(this.column === "billing_id" ? "Stable token ID" : "API token key"),
             }),
         },
         responses: {
-            ...CommonSuccessfulResponse(z.boolean()),
-            ...CommonErrorResponse,
+            ...adminResponses({ data: z.boolean() }),
+            404: textError("Token not found"), 409: textError("Database upgrade required"),
+            503: textError("Pending billing could not be settled"),
         },
     };
 
@@ -190,19 +188,16 @@ export class TokenResetUsageEndpoint extends OpenAPIRoute {
 
 // Token 删除 API
 export class TokenDeleteEndpoint extends OpenAPIRoute {
-    protected column: "key" | "billing_id" = "key";
+    protected get column(): "key" | "billing_id" { return "key"; }
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Delete token',
         request: {
             params: z.object({
-                key: z.string(),
+                key: z.string().describe(this.column === "billing_id" ? "Stable token ID" : "API token key"),
             }),
         },
-        responses: {
-            ...CommonSuccessfulResponse(z.boolean()),
-            ...CommonErrorResponse,
-        },
+        responses: { ...adminResponses({ data: z.boolean() }), 404: textError("Token not found") },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -227,9 +222,9 @@ export class TokenDeleteEndpoint extends OpenAPIRoute {
 }
 
 export class TokenResetByIdEndpoint extends TokenResetUsageEndpoint {
-    protected column = "billing_id" as const;
+    protected override get column() { return "billing_id" as const; }
 }
 
 export class TokenDeleteByIdEndpoint extends TokenDeleteEndpoint {
-    protected column = "billing_id" as const;
+    protected override get column() { return "billing_id" as const; }
 }

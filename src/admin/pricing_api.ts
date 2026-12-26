@@ -1,20 +1,18 @@
 import { loadPricing } from "../billing";
+import { z } from "zod";
 import { Context } from "hono";
 import { OpenAPIRoute } from 'chanfana';
 import { pricingSchema } from "../schemas";
 import { saveSetting } from "../utils";
 import { CONSTANTS } from "../constants";
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, jsonBody, textError, validationError } from "../model";
 
 // Pricing 获取配置 API
 export class PricingGetEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
+        ...adminOperation,
         summary: 'Get global pricing configuration',
-        responses: {
-            ...CommonSuccessfulResponse(pricingSchema),
-            ...CommonErrorResponse,
-        },
+        responses: { ...adminResponses({ data: pricingSchema }), 503: textError("Pricing unavailable") },
     };
 
     async handle(c: Context<HonoCustomType>) {
@@ -30,24 +28,15 @@ export class PricingGetEndpoint extends OpenAPIRoute {
 // Pricing 更新配置 API
 export class PricingUpdateEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['Admin API'],
-        summary: 'Update global pricing configuration',
-        request: {
-            body: {
-                content: {
-                    'application/json': {
-                        schema: pricingSchema,
-                    }
-                }
-            }
-        },
-        responses: {
-            ...CommonSuccessfulResponse(),
-            ...CommonErrorResponse,
-        },
+        ...adminOperation,
+        summary: 'Replace global pricing (an empty object clears all prices)',
+        request: { body: jsonBody(pricingSchema) },
+        responses: { ...adminResponses({ message: z.string() }), 400: validationError },
     };
 
     async handle(c: Context<HonoCustomType>) {
+        // Chanfana falls back to {} on JSON errors. Only an explicit {} may clear pricing.
+        this.unvalidatedData = { body: await c.req.json().catch(() => null) };
         const { body } = await this.getValidatedData<typeof this.schema>();
 
         await saveSetting(

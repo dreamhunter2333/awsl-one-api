@@ -1,5 +1,6 @@
 import { Hono } from "hono"
-import { fromHono } from 'chanfana';
+import { fromHono, OpenAPIRoute } from 'chanfana';
+import { adminOperation, adminResponses } from '../model';
 import { ChannelSearchEndpoint, TokenSearchEndpoint, ResourceDetailEndpoint } from "./catalog_api"
 import { UsageEndpoint, UsageLogEndpoint } from "./usage_api"
 import { DashboardEndpoint } from "./dashboard_api"
@@ -30,7 +31,15 @@ app.use('/api/admin/*', async (c, next) => {
     await next();
 });
 
-app.get("/api/admin/auth", (c) => c.json({ success: true }));
+class AdminAuthEndpoint extends OpenAPIRoute {
+    schema = { ...adminOperation, summary: "Verify the admin token", responses: adminResponses() };
+
+    async handle() {
+        return { success: true };
+    }
+}
+
+api.get("/api/admin/auth", AdminAuthEndpoint)
 
 api.post("/api/admin/db_initialize", DBInitializeEndpoint)
 api.get("/api/admin/db_status", DBStatusEndpoint)

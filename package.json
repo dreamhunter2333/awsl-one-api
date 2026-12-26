@@ -6,7 +6,7 @@
     "cf-typegen": "npx wrangler types --include-env=false",
     "typecheck": "tsc --noEmit",
     "bench": "node --test tests/benchmark.cjs",
-    "test": "node --test tests/regression.test.cjs",
+    "test": "node --test tests/regression.test.cjs tests/openapi.test.cjs",
     "test:worker": "node --test tests/worker.test.cjs",
     "check": "pnpm test && pnpm build && pnpm test:worker && pnpm -C frontend lint",
     "build": "pnpm typecheck && pnpm -C frontend build",
@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
     "miniflare": "5.20261217.1",
     "typescript": "^7.1.2",

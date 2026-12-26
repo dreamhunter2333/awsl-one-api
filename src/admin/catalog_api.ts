@@ -1,19 +1,16 @@
 import { OpenAPIRoute } from "chanfana";
 import type { Context } from "hono";
 import { z } from "zod";
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, validationError, textError } from "../model";
 import { channelConfigSchema, tokenDataSchema } from "../schemas";
 import { getJsonObjectValue } from "../utils";
 import { channel, token, channelSearch, tokenSearch, type ChannelSummary, type TokenSummary } from "../catalog";
 
 function searchSchema<T extends z.ZodType>(title: string, input: T, item: z.ZodType) {
     return {
-        tags: ["Admin API"], summary: title,
+        ...adminOperation, summary: title,
         request: { body: { content: { "application/json": { schema: input } } } },
-        responses: {
-            ...CommonSuccessfulResponse(z.object({ total: z.number(), items: z.array(item) })),
-            ...CommonErrorResponse,
-        },
+        responses: { ...adminResponses({ data: z.object({ total: z.number(), items: z.array(item) }) }), 400: validationError },
     };
 }
 
@@ -108,9 +105,12 @@ export class TokenSearchEndpoint extends OpenAPIRoute {
 
 export class ResourceDetailEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"], summary: "Read one configuration for editing",
-        request: { params: z.object({ resource: z.enum(["channels", "tokens"]), id: z.string() }) },
-        responses: { ...CommonSuccessfulResponse(z.object({ key: z.string(), value: z.string().nullable() })), ...CommonErrorResponse },
+        ...adminOperation, summary: "Read one configuration for editing",
+        request: { params: z.object({ resource: z.enum(["channels", "tokens"]), id: z.string().describe("Channel key or stable token ID") }) },
+        responses: {
+            ...adminResponses({ data: z.object({ key: z.string(), value: z.string().nullable() }) }),
+            400: validationError, 404: textError("Configuration not found"),
+        },
     };
 
     async handle(c: Context<HonoCustomType>) {

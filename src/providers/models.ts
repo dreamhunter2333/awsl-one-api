@@ -1,6 +1,7 @@
 import { Context } from "hono";
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
+import { proxySecurity, textError } from "../model";
 import { authenticate } from "./shared/auth";
 import { matchRecord, matchWildcard } from "../utils";
 import { parseChannel } from "./shared/channel-resolver";
@@ -8,24 +9,22 @@ import { parsePricing, resolvePricing } from "../billing";
 
 export class ModelsEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ['OpenAI Proxy'],
-        summary: 'List available models',
-        request: {
-            headers: z.object({
-                'Authorization': z.string().optional().describe("Token for authentication (OpenAI format)"),
-                'x-api-key': z.string().optional().describe("API key for authentication (Claude format)"),
-            }),
-        },
+        tags: ["Model API"],
+        summary: "List available models",
+        description: "Returns an empty list without credentials. Authenticated requests list permitted, priced models.",
+        security: [...proxySecurity, {}],
         responses: {
+            401: textError("Invalid API key"),
+            503: textError("Routing data unavailable"),
             200: {
                 description: 'List of available models',
                 content: {
                     'application/json': {
                         schema: z.object({
-                            object: z.string(),
+                            object: z.literal("list"),
                             data: z.array(z.object({
                                 id: z.string(),
-                                object: z.string(),
+                                object: z.literal("model"),
                                 created: z.number(),
                                 owned_by: z.string(),
                             })),

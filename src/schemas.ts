@@ -12,33 +12,45 @@ const modelPricingSchema = z.object({
     request: z.number().finite().nonnegative().optional(),
 });
 
-export const pricingSchema = z.record(z.string(), modelPricingSchema);
+export const pricingSchema = z.record(z.string(), modelPricingSchema)
+    .describe("Model prices in USD per million tokens. request is a fixed charge in quota units (1,000,000 = USD 1).");
+
+const nonBlank = z.string().trim().min(1).meta({ pattern: "\\S" });
 
 export const channelConfigSchema = z.object({
-    name: z.string().trim().min(1),
+    name: nonBlank,
     type: z.enum([
         "openai", "azure-openai", "claude",
         "openai-responses", "azure-openai-responses",
         "openai-audio", "azure-openai-audio",
         "openai-image", "azure-openai-image",
     ]),
-    endpoint: z.string().url().refine(value => /^https?:\/\//.test(value), "Endpoint must use HTTP or HTTPS"),
-    api_key: z.string().trim().min(1),
+    endpoint: z.string().url().regex(/^https?:\/\//, "Endpoint must use HTTP or HTTPS").meta({ format: "uri" }),
+    api_key: nonBlank,
     api_version: z.string().optional(),
     priority: z.number().int().min(-1000).max(1000).optional(),
     weight: z.number().int().min(1).max(1000).optional(),
-    supported_models: z.array(z.string().trim().min(1)).optional().default([]),
-    deployment_mapper: z.record(z.string(), z.string().trim().min(1)).optional().default({}),
+    supported_models: z.array(nonBlank).optional().default([]),
+    deployment_mapper: z.record(z.string(), nonBlank).optional().default({}),
     model_pricing: pricingSchema.optional(),
 }).refine(config => config.supported_models.length > 0 || Object.keys(config.deployment_mapper).length > 0,
-    "At least one supported model or deployment mapping is required");
+    "At least one supported model or deployment mapping is required").meta({
+    description: "Configure at least one supported model or deployment mapping.",
+    anyOf: [
+        { required: ["supported_models"], properties: { supported_models: { minItems: 1 } } },
+        { required: ["deployment_mapper"], properties: { deployment_mapper: { minProperties: 1 } } },
+    ],
+});
 
-export const monthlyResetDay = z.number().int().min(1).max(31);
+const resetDay = z.union([z.number().int().min(1).max(28), z.literal(31)])
+    .describe("UTC reset day, 1–28 or 31 for the last day of the month. Defaults to 1.");
+export const monthlyResetDay = z.union([resetDay, z.literal(29), z.literal(30)])
+    .describe("UTC reset day, 1–28 or 31 for month end. Legacy 29 and 30 can only be retained unchanged.");
 export const quotaMode = z.enum(["fixed", "monthly"]);
 
-export const tokenDataSchema = z.object({
-    name: z.string().trim().min(1),
-    channel_keys: z.array(z.string().min(1)).transform(keys => [...new Set(keys)]),
+const tokenConfig = z.object({
+    name: nonBlank,
+    channel_keys: z.array(z.string().min(1)).transform(keys => [...new Set(keys)]).describe("Empty grants access to all channels."),
     quota_mode: quotaMode.optional(),
     monthly_reset_day: monthlyResetDay.optional(),
     total_quota: z.number().finite().nonnegative(),
@@ -49,8 +61,21 @@ export const tokenDataSchema = z.object({
     .refine(token => token.monthly_reset_day === undefined || token.quota_mode === "monthly",
         "monthly_reset_day is only available for monthly subscriptions");
 
+const planRules = {
+    description: "Monthly plans require total_quota = 0 and monthly_quota > 0. Only monthly plans accept monthly_reset_day.",
+    oneOf: [
+        { properties: { quota_mode: { const: "fixed" } }, not: { required: ["monthly_reset_day"] } },
+        {
+            required: ["quota_mode", "monthly_quota"],
+            properties: { quota_mode: { const: "monthly" }, total_quota: { const: 0 }, monthly_quota: { exclusiveMinimum: 0 } },
+        },
+    ],
+};
+export const tokenDataSchema = tokenConfig.meta(planRules);
+export const newTokenDataSchema = tokenConfig.safeExtend({ monthly_reset_day: resetDay.optional() }).meta(planRules);
+
 export const proxyRequestSchema = z.object({
-    model: z.string().trim().min(1),
+    model: nonBlank,
     stream: z.boolean().optional(),
 }).passthrough();
 

@@ -1,14 +1,14 @@
 import { Context } from "hono";
 import { OpenAPIRoute } from "chanfana";
-import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
+import { adminOperation, adminResponses, textError } from "../model";
 import { channelConfigSchema, dashboardSchema, DashboardData, tokenDataSchema } from "../schemas";
 import { getJsonObjectValue } from "../utils";
 
 export class DashboardEndpoint extends OpenAPIRoute {
     schema = {
-        tags: ["Admin API"],
+        ...adminOperation,
         summary: "Get usage totals and dashboard previews",
-        responses: { ...CommonSuccessfulResponse(dashboardSchema), ...CommonErrorResponse },
+        responses: { ...adminResponses({ data: dashboardSchema }), 503: textError("Dashboard unavailable") },
     };
 
     async handle(c: Context<HonoCustomType>) {
