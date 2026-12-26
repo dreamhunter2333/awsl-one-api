@@ -45,8 +45,14 @@ export function useCatalog<T extends CatalogRow>(
     return () => clearTimeout(timer)
   }, [input, search.term])
   const query = useQuery({
-    queryKey: [resource, search],
+    queryKey: [resource, search] as const,
     queryFn: ({ signal }) => load(search, signal),
+    placeholderData: (data, previous) => {
+      if (!previous) return
+      const [kind, params] = previous.queryKey
+      if (kind === resource && params.page === search.page && params.filter === search.filter)
+        return data
+    },
     gcTime: 0,
   })
   const total = query.data?.total ?? 0

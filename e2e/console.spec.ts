@@ -556,6 +556,11 @@ test('总览快捷创建、列表筛选、按需读取详情及关闭后恢复�
     page.getByText('未找到匹配的频道', { exact: false }),
   ).toBeVisible()
   await pick(filter, 'OpenAI')
+  const filtered = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/api/admin/channels/search') &&
+      r.request().postDataJSON()?.term === 'e2e-upstream',
+  )
   await search.fill('e2e-upstream')
   const edit = page.getByRole('button', { name: '编辑 本地测试频道' })
   await expect(edit).toBeVisible()
@@ -564,6 +569,7 @@ test('总览快捷创建、列表筛选、按需读取详情及关闭后恢复�
   )
   await edit.click()
   expect((await detail).status()).toBe(200)
+  expect((await filtered).status()).toBe(200)
   await expect(page.getByLabel('频道名称', { exact: true })).toHaveValue(
     '本地测试频道',
   )
