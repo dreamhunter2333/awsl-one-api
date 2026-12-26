@@ -74,10 +74,29 @@ const planRules = {
 export const tokenDataSchema = tokenConfig.meta(planRules);
 export const newTokenDataSchema = tokenConfig.safeExtend({ monthly_reset_day: resetDay.optional() }).meta(planRules);
 
-export const proxyRequestSchema = z.object({
-    model: nonBlank,
-    stream: z.boolean().optional(),
+const proxyRequestSchema = z.object({
+    model: nonBlank.describe("Public model name. The gateway trims whitespace and applies the channel deployment mapping."),
+    stream: z.boolean().optional().describe("Forwarded to the provider. The upstream Content-Type determines the response format."),
 }).passthrough();
+
+const chatRequest = proxyRequestSchema.extend({
+    stream_options: z.object({ include_usage: z.boolean().optional() }).passthrough().nullish()
+        .describe("For streaming chat the gateway sets include_usage to true and preserves other options."),
+});
+
+const responseRequest = proxyRequestSchema.extend({
+    previous_response_id: z.string().min(1).max(256).nullish()
+        .describe("Requires a response recorded within 30 days for this token and an eligible original channel."),
+    background: z.union([z.literal(false), z.null()]).optional().describe("Background execution is unsupported."),
+    conversation: z.null().optional().describe("Use previous_response_id instead of a conversation ID."),
+    store: z.boolean().nullish().describe("False disables gateway routing records for this response."),
+});
+
+export function proxyRequestFor(path: string) {
+    if (path === "/v1/chat/completions") return chatRequest;
+    if (path === "/v1/responses") return responseRequest;
+    return proxyRequestSchema;
+}
 
 export type ChannelConfig = z.infer<typeof channelConfigSchema>;
 export type TokenConfig = z.infer<typeof tokenDataSchema>;

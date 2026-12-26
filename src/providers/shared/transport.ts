@@ -27,7 +27,7 @@ export const buildUpstreamRequest = (
 ): Request => {
     const pathname = new URL(request.url).pathname;
     const headers = upstreamHeaders(request);
-    if (body.stream && (config.type === "openai" || config.type === "azure-openai")) {
+    if (body.stream && pathname === "/v1/chat/completions") {
         body.stream_options = { ...body.stream_options, include_usage: true };
     }
     const azure = config.type.startsWith("azure-");

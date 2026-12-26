@@ -33,22 +33,20 @@ export const rememberResponseRoute = async (
                (response_route.channel_key <> excluded.channel_key OR response_route.route_signature <> excluded.route_signature))`).bind(tokenId, id, channel, signature).run();
 };
 
+export const invalidResponseRequest = (c: Context<HonoCustomType>, message: string) =>
+    c.json({ error: { type: "invalid_request_error", message } }, 400);
+
 export const resolveResponseChannel = async (
     c: Context<HonoCustomType>, tokenId: string, body: ProxyRequest, candidates: Candidate[]
 ) => {
-    const invalid = (message: string) => c.json({ error: { type: "invalid_request_error", message } }, 400);
-    if (body.background === true || body.conversation != null) {
-        return invalid("Background Responses and conversation IDs are not supported");
-    }
     const id = body.previous_response_id;
-    if (id == null) return candidates;
-    if (typeof id !== "string" || !id || id.length > 256) return invalid("Invalid previous_response_id");
+    if (typeof id !== "string") return candidates;
 
     try {
         const route = await loadResponseRoute(c, tokenId, id);
         const candidate = candidates.find(item => item.key === route?.channel_key);
         if (!route || !candidate || await responseRouteSignature(candidate.config) !== route.route_signature) {
-            return invalid("Previous response is unavailable for this token and model");
+            return invalidResponseRequest(c, "Previous response is unavailable for this token and model");
         }
         return [candidate];
     } catch (error) {

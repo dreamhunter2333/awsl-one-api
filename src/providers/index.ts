@@ -2,7 +2,7 @@ import { Context, Hono } from "hono"
 import { fromHono, OpenAPIRoute } from 'chanfana';
 import { z } from "zod";
 import { jsonBody, proxySecurity } from "../model";
-import { proxyRequestSchema } from "../schemas";
+import { proxyRequestFor } from "../schemas";
 
 import { resolveChannel, selectChannels } from "./shared/channel-resolver"
 import { routes } from "./shared/provider-registry"
@@ -18,19 +18,16 @@ const headers = z.object({
     "anthropic-beta": z.string().optional(),
     "openai-beta": z.string().optional(),
 });
-const responseRequest = proxyRequestSchema.extend({
-    previous_response_id: z.string().min(1).max(256).nullish().describe("Must belong to the same token and channel."),
-    background: z.unknown().meta({ not: { const: true } }).optional(),
-    conversation: z.null().optional(),
-});
-const upstreamError = (description: string) => ({
+const upstreamError = (description: string, example?: unknown) => ({
     description,
     content: {
         "text/plain": { schema: z.string() },
-        "application/json": { schema: z.unknown() },
+        "application/json": { schema: z.unknown(), example },
         "*/*": { schema: z.unknown() },
     },
 });
+
+const retryHeaders = { "Retry-After": { description: "Forwarded when supplied by the upstream.", schema: { type: "string" as const } } };
 
 class UnifiedProxyEndpoint extends OpenAPIRoute {
     getSchema() {
@@ -38,34 +35,49 @@ class UnifiedProxyEndpoint extends OpenAPIRoute {
         const route = routes.get(path)!;
         const audio = path === "/v1/audio/speech";
         const binary = { schema: z.string().meta({ format: "binary" }) };
+        const success = {
+            description: "Native response with upstream status, Content-Type and body.",
+            content: {
+                ...(audio ? { "audio/mpeg": binary, "audio/*": binary, "application/octet-stream": binary } : {}),
+                "application/json": { schema: z.unknown() },
+                "text/event-stream": { schema: z.string() },
+                "*/*": { schema: z.unknown() },
+            },
+        };
         return {
             tags: ["Model API"],
             summary: route.summary,
             security: proxySecurity,
-            description: "Forwards native JSON without protocol conversion. The upstream validates provider-specific fields. Compatible channels: " + route.types.join(", "),
+            description: [
+                "Forwards native JSON without protocol conversion. The provider validates additional fields.",
+                "Gateway errors are plain text." + (route.responses ? " Invalid Responses options or references return JSON (invalid_request_error)." : ""),
+                "Upstream 429, 500, 502, 503 and 504 may be retried across up to three channels. The final upstream error body and status are preserved, except redirects.",
+                "Compatible channels: " + route.types.join(", "),
+            ].join("\n\n"),
             request: {
                 headers,
-                body: jsonBody((route.responses ? responseRequest : proxyRequestSchema).meta({
+                body: jsonBody(proxyRequestFor(path).meta({
                     example: { model: "your-model", ...route.example },
                 })),
             },
             responses: {
-                200: {
-                    description: "Native upstream response",
-                    content: {
-                        ...(audio ? { "audio/mpeg": binary, "audio/*": binary, "application/octet-stream": binary } : {}),
-                        "application/json": { schema: z.unknown() },
-                        "text/event-stream": { schema: z.string() },
-                        "*/*": { schema: z.unknown() },
-                    },
-                },
-                400: upstreamError("Invalid request, unsupported model or invalid response reference"),
-                401: upstreamError("Missing or invalid token"),
-                402: upstreamError("Quota exceeded"),
-                500: upstreamError("Internal server error"),
-                502: upstreamError("Request cancelled or upstream connection failed"),
-                503: upstreamError("Routing, pricing or channel unavailable"),
-                default: upstreamError("Other upstream status and body, forwarded unchanged"),
+                200: success,
+                204: { description: "No content" },
+                205: { description: "Reset content" },
+                "2XX": success,
+                400: upstreamError("Malformed JSON, invalid parameters, unsupported model or upstream rejection",
+                    route.responses ? { error: { type: "invalid_request_error", message: "Invalid previous_response_id" } } : undefined),
+                401: upstreamError("Missing or invalid token, or upstream authentication failed"),
+                402: upstreamError("Total, daily or monthly quota exceeded, or upstream payment required"),
+                403: upstreamError("Upstream denied access"),
+                404: upstreamError("Upstream resource not found"),
+                422: upstreamError("Upstream validation failed"),
+                429: { ...upstreamError("Upstream rate limit exceeded"), headers: retryHeaders },
+                500: upstreamError("Internal server error or upstream failure"),
+                502: upstreamError("Request cancelled, connection failed, timed out before headers, blocked redirect or upstream bad gateway"),
+                503: { ...upstreamError("Routing, pricing, channel or upstream unavailable"), headers: retryHeaders },
+                504: upstreamError("Upstream returned a gateway timeout"),
+                default: upstreamError("Other upstream error, forwarded unchanged"),
             },
         };
     }

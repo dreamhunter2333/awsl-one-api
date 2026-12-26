@@ -59,7 +59,19 @@ async function page<T extends Row>(db: D1Database, table: "channel_config" | "ap
     return { total: results[0]?.total ?? 0, rows: results.filter(row => row.key != null) };
 }
 
-export class ChannelSearchEndpoint extends OpenAPIRoute {
+abstract class SearchEndpoint extends OpenAPIRoute<[Context<HonoCustomType>]> {
+    async getUnvalidatedData() {
+        const text = await this.args[0].req.text();
+        // Chanfana treats malformed JSON as {}, which would silently remove all filters.
+        try {
+            return { body: text ? JSON.parse(text) : {} };
+        } catch {
+            return { body: null };
+        }
+    }
+}
+
+export class ChannelSearchEndpoint extends SearchEndpoint {
     schema = searchSchema("Search channel summaries", channelSearch, channel);
 
     async handle(c: Context<HonoCustomType>) {
@@ -83,7 +95,7 @@ export class ChannelSearchEndpoint extends OpenAPIRoute {
     }
 }
 
-export class TokenSearchEndpoint extends OpenAPIRoute {
+export class TokenSearchEndpoint extends SearchEndpoint {
     schema = searchSchema("Search masked token summaries", tokenSearch, token);
 
     async handle(c: Context<HonoCustomType>) {

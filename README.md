@@ -24,7 +24,7 @@
 
 ## 系统架构
 
-服务只做同协议转发。模型名可按渠道映射为部署名，认证头替换成渠道密钥；请求中的其他原生字段和上游响应保留，不进行 Chat、Messages、Responses 之间的协议转换。
+服务只做同协议转发。模型名可按渠道映射为部署名，认证头替换成渠道密钥；流式 Chat 会启用用量回传，传统 Azure 图片接口将部署名放在 URL 中。其余原生字段由上游校验，保留上游响应，不进行 Chat、Messages、Responses 之间的协议转换。
 
 ```mermaid
 flowchart TB
@@ -439,15 +439,16 @@ curl https://your-domain.com/v1/responses \
 ### 转发与计费约定
 
 - 仅转发原生协议：`/v1/chat/completions` 和 `/v1/embeddings` 使用 OpenAI/Azure OpenAI 渠道，`/v1/messages` 使用 Claude 渠道，Responses、语音和图片各自使用对应渠道。
+- 各代理 POST 请求都要求 JSON 对象和非空的 `model`，可选的 `stream` 必须是布尔值。Chat 的 `stream_options` 接受对象或 `null`。仅流式 Chat 强制设置 `include_usage: true`，保留其他选项。
 - 不再支持 `claude-to-openai` 协议转换。已有记录仍可在管理界面查看、修改或删除，但不会参与转发；请改配原生渠道并让客户端使用匹配的 API。
 - 请求前检查当前配额，请求结束后累计费用，不预扣、不预留额度。并发或单次大请求可能超过剩余额度，后续请求会被拦截。
 - 普通请求通过一次 D1 查询获取令牌、配额、可用渠道和全局定价。转发结束后以一次写入记下一条用量流水，同一事务更新令牌行的总、日、月用量。即时结算失败时保留待结算流水，额度检查会计入这部分费用，Cron 每五分钟重放一批。全部写入重试都失败时，错误日志会记录请求 ID，该笔费用无法自动补录。
 - 计价先查渠道配置，再查全局配置。每层先匹配精确的对外模型名、再匹配精确的部署名，最后按同一顺序查通配符。没有可用价格时返回 503。免费模型需显式配置零价格。
 - `cache` 用于缓存读取。Claude 可分别配置 `cache_write` 和 `cache_write_1h`。图片可分别配置 `image_input`、`image_cache` 和 `image_output`。可选费率缺省时回退到对应的基础费率。上游未细分缓存的图片输入时，只有能确认归类的用量使用专用费率。`request` 是每次成功的固定费用，1,000,000 内部单位对应 $1。
-- Responses 支持使用同一令牌、通过本代理创建的 `previous_response_id`，续请求固定到原渠道和上游账号，绑定保留 30 天。后台模式和 `conversation` 会在请求上游前返回 400。
+- Responses 支持使用同一令牌、通过本代理创建的 `previous_response_id`，续请求固定到原渠道和上游账号，绑定保留 30 天。设置 `store: false` 不会建立新的绑定。`background` 仅接受 `false` 或 `null`，`conversation` 仅接受 `null`，均可省略。无效的续请求引用或 Responses 专用选项返回 400 和 JSON 格式的 `invalid_request_error`。
 - 优先使用上游 usage；Responses 成功完成但缺失 usage 时、完整语音响应未提供 usage 时沿用估算。图片和语音 SSE 读取原生完成事件的 usage；截断、取消和错误流不估算，也不收成功请求固定费，但已收到的真实 usage 仍在转发结束后结算。其他缺失用量的成功响应只收取已配置的固定请求费并记录告警。HTTP 错误不计费。
 - 上游返回 429、500、502、503、504 时，最多尝试三个原生协议匹配的渠道。普通 4xx、网络结果不确定及已开始交付的流不会重放。响应头等待上限 60 秒，每次上游尝试总时限 10 分钟，客户端取消会传递给上游。
-- 已有配置需同步模板的 Cron 和 `enable_request_signal`，分别用于重放账单和接收客户端断开信号；见 [Cloudflare Request.signal 说明](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests)。网关拒绝上游重定向，避免将密钥转发到跳转地址。
+- 已有配置需同步模板的 Cron 和 `enable_request_signal`，分别用于重放账单和接收客户端断开信号；见 [Cloudflare Request.signal 说明](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests)。网关拦截上游重定向并返回 502，避免将密钥转发到跳转地址。
 - OpenAI/Claude 的 endpoint 可填写主机或包含路径前缀的 `/v1/` 地址；以 `#` 结尾时按完整 URL 使用。Azure 传统 API 支持资源主机或 `/openai/` 前缀，填写 `/openai/v1/` 时使用 v1 路径；Azure Responses 默认使用 v1。配置的查询参数会保留。
 - 九种渠道共用原生请求构造与转发层；Azure 与 OpenAI 共用同协议的响应处理，仅 URL、认证和传统 Azure 图片的 model 字段按渠道处理。流式判断依据上游 Content-Type，不依赖客户端是否传入 `stream`。
 

@@ -15,6 +15,7 @@ export class ModelsEndpoint extends OpenAPIRoute {
         security: [...proxySecurity, {}],
         responses: {
             401: textError("Invalid API key"),
+            500: textError("Internal server error"),
             503: textError("Routing data unavailable"),
             200: {
                 description: 'List of available models',

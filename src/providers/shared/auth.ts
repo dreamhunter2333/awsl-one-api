@@ -8,7 +8,7 @@ const getApiKeyFromHeaders = (c: Context<HonoCustomType>): string | null => {
     const xApiKey = c.req.raw.headers.get('x-api-key');
 
     if (authHeader) {
-        return authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : authHeader.trim();
+        return authHeader.replace(/^Bearer +/i, "").trim();
     }
     if (xApiKey) {
         return xApiKey.trim();

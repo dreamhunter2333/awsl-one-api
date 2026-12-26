@@ -1,7 +1,8 @@
 import { Context } from "hono";
 import { authenticate } from "./auth";
 import { getJsonObjectValue, matchRecord, matchWildcard } from "../../utils";
-import { channelConfigSchema, proxyRequestSchema, ProxyRequest } from "../../schemas";
+import { channelConfigSchema, proxyRequestFor, ProxyRequest } from "../../schemas";
+import { invalidResponseRequest } from "./response-affinity";
 import { parsePricing, resolvePricing } from "../../billing";
 
 export type Candidate = { key: string; config: ChannelConfig; deployment: string };
@@ -65,8 +66,14 @@ export const resolveChannel = async (c: Context<HonoCustomType>, types: readonly
     } catch {
         return c.text("Invalid JSON body", 400);
     }
-    const parsed = proxyRequestSchema.safeParse(body);
+    const parsed = proxyRequestFor(c.req.path).safeParse(body);
     if (!parsed.success) {
+        const [field] = parsed.error.issues[0].path;
+        if (field === "background" || field === "conversation") {
+            return invalidResponseRequest(c, "Background Responses and conversation IDs are not supported");
+        }
+        if (field === "previous_response_id" || field === "store") return invalidResponseRequest(c, `Invalid ${field}`);
+        if (field === "stream_options") return c.text("Invalid stream_options", 400);
         return c.text("Request body must be an object with a non-empty model and an optional boolean stream", 400);
     }
     const requestBody: ProxyRequest = parsed.data;
