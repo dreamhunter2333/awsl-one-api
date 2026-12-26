@@ -1,7 +1,8 @@
+import { calculateCost } from "./cost";
 import { Context } from "hono";
 import { CONSTANTS } from "./constants";
 import { pricingSchema } from "./schemas";
-import { findSupportedModel } from "./utils";
+import { matchRecord } from "./utils";
 
 export const loadPricing = async (c: Context<HonoCustomType>): Promise<Record<string, ModelPricing>> => {
     const value = await c.env.DB.prepare("SELECT value FROM settings WHERE key = ?")
@@ -13,47 +14,11 @@ export const parsePricing = (value: string | null): Record<string, ModelPricing>
     pricingSchema.parse(value ? JSON.parse(value) : {});
 
 export const resolvePricing = (
-    config: ChannelConfig, global: Record<string, ModelPricing>, model: string, deployment: string
-): ModelPricing | null => {
-    for (const prices of [config.model_pricing, global]) {
-        if (!prices) continue;
-        for (const name of [model, deployment]) {
-            if (Object.hasOwn(prices, name)) return prices[name];
-        }
-        const patterns = Object.keys(prices);
-        const pattern = findSupportedModel(patterns, model) ?? findSupportedModel(patterns, deployment);
-        if (pattern) return prices[pattern];
-    }
-    return null;
-};
-
-const calculateCost = (pricing: ModelPricing, usage: Usage): number => {
-    for (const value of Object.values(usage)) {
-        if (value != null && (!Number.isFinite(value) || value < 0)) throw new Error("Invalid usage");
-    }
-    const imageInput = usage.image_input_tokens ?? 0;
-    const imageOutput = usage.image_output_tokens ?? 0;
-    const imageCached = usage.image_cached_tokens ?? 0;
-    const cacheWrite = usage.cache_write_tokens ?? 0;
-    const cacheWrite1h = usage.cache_write_1h_tokens ?? 0;
-    const cached = pricing.cache ?? pricing.input;
-    const write = pricing.cache_write ?? pricing.input;
-    const cost = (
-        (usage.prompt_tokens ?? 0) * pricing.input
-        + (usage.completion_tokens ?? 0) * pricing.output
-        + (usage.cached_tokens ?? 0) * cached
-        + imageInput * (pricing.image_input ?? pricing.input)
-        + imageOutput * (pricing.image_output ?? pricing.output)
-        + imageCached * (pricing.image_cache ?? cached)
-        + (cacheWrite - cacheWrite1h) * write
-        + cacheWrite1h * (pricing.cache_write_1h ?? write)
-        + (pricing.request ?? 0)
-    );
-    if (cacheWrite1h > cacheWrite || !Number.isFinite(cost) || cost < 0 || cost > Number.MAX_SAFE_INTEGER) {
-        throw new Error("Invalid usage cost");
-    }
-    return cost;
-};
+    config: ChannelConfig, global: Record<string, ModelPricing> | (() => Record<string, ModelPricing>),
+    model: string, deployment: string
+): ModelPricing | null =>
+    matchRecord(config.model_pricing, model, deployment) ??
+    matchRecord(typeof global === "function" ? global() : global, model, deployment);
 
 export const SETTLEMENT_GUARD = `settled_at IS NULL AND EXISTS (
     SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'settle_billing_event' AND tbl_name = 'billing_event'

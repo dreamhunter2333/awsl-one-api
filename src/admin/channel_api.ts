@@ -6,6 +6,19 @@ import { channelConfigSchema } from "../schemas";
 
 import { CommonErrorResponse, CommonSuccessfulResponse } from "../model";
 
+export class ChannelKeysEndpoint extends OpenAPIRoute {
+    schema = {
+        tags: ["Admin API"],
+        summary: "List channel keys for token permissions",
+        responses: { ...CommonSuccessfulResponse(z.array(z.string())), ...CommonErrorResponse },
+    };
+
+    async handle(c: Context<HonoCustomType>) {
+        const { results } = await c.env.DB.prepare("SELECT key FROM channel_config ORDER BY key").all<{ key: string }>();
+        return { success: true, data: results.map(row => row.key) };
+    }
+}
+
 // 获取所有 Channel 配置
 export class ChannelGetEndpoint extends OpenAPIRoute {
     schema = {

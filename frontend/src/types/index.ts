@@ -1,56 +1,38 @@
-export interface Channel {
-  key: string
-  value: string | ChannelConfig
-  usage?: number
-}
+import type { ModelPricing } from '../../../src/schemas'
+export type {
+  ChannelConfig,
+  TokenConfig,
+  DashboardData,
+} from '../../../src/schemas'
+export type {
+  ChannelSearch,
+  TokenSearch,
+  ChannelSummary,
+  TokenSummary,
+} from '../../../src/catalog'
+export type Detail = { key: string; value: string | null }
+export type Page<T> = { total: number; items: T[] }
 
-export interface ChannelConfig {
-  name: string
-  type: 'openai' | 'azure-openai' | 'openai-audio' | 'azure-openai-audio' | 'openai-image' | 'azure-openai-image' | 'claude' | 'openai-responses' | 'azure-openai-responses'
-  endpoint: string
-  api_key: string
-  api_version?: string
-  priority?: number
-  weight?: number
-  supported_models: string[]
-  deployment_mapper: Record<string, string>
-  model_pricing?: PricingConfig
-}
-
-export interface Token {
-  key: string
-  value: string | TokenConfig
-  usage?: number
-  daily_usage?: number
-  monthly_usage?: number
-}
-
-export interface TokenConfig {
-  name: string
-  channel_keys?: string[]
-  total_quota: number
-  daily_quota?: number
-  monthly_quota?: number
-}
-
-export interface PricingModel {
-  input: number
-  output: number
-  cache?: number
-  cache_write?: number
-  cache_write_1h?: number
-  image_input?: number
-  image_cache?: number
-  image_output?: number
-  request?: number
-}
-
+export type PricingModel = ModelPricing
 export type PricingConfig = Record<string, PricingModel>
 
-export interface ApiResponse<T = any> {
-  data?: T
-  error?: string
-  message?: string
+type DbTableStatus = {
+  name: string
+  exists: boolean
+}
+
+export type DbStatus = {
+  version: string | null
+  expectedVersion: string
+  isCurrent: boolean
+  usageIndexes: DbTableStatus[]
+  tables: DbTableStatus[]
+  counts: {
+    channels: number | null
+    tokens: number | null
+    settings: number | null
+    pendingBilling: number | null
+  }
 }
 
 export interface AudioTestResponse {
@@ -76,7 +58,7 @@ export interface ImageTestResponse {
   }
 }
 
-export interface JsonTestResponse {
+interface JsonTestResponse {
   id?: string
   model?: string
   choices?: Array<{
@@ -91,7 +73,12 @@ export interface JsonTestResponse {
     completion_tokens?: number
     total_tokens?: number
   }
-  [key: string]: any
+  [key: string]: unknown
 }
 
-export type TestResponse = JsonTestResponse | AudioTestResponse | ImageTestResponse | string | null
+export type TestResponse =
+  | JsonTestResponse
+  | AudioTestResponse
+  | ImageTestResponse
+  | string
+  | null

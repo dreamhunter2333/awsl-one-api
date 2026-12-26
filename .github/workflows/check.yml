@@ -1,5 +1,10 @@
 name: Check
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: [main]
+    tags: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -20,5 +25,23 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm -C frontend install --frozen-lockfile --ignore-scripts
       - run: pnpm check
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
       - run: pnpm audit --prod --audit-level high
       - run: pnpm -C frontend audit --prod --audit-level high
+      - name: Save tested frontend for deployment
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-assets
+          path: public/
+          if-no-files-found: error
+          retention-days: 1

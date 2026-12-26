@@ -1,0 +1,234 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#1d1d1f, #f5f5f7);
+  --subtle: light-dark(#66666c, #b2b2ba);
+  --surface: light-dark(white, #1c1c1e);
+  --group: light-dark(#f5f5f7, #29292c);
+  --line: light-dark(#e2e2e7, #39393e);
+  --link: light-dark(#0066cc, #69b5ff);
+  --ui: -apple-system, BlinkMacSystemFont, 'PingFang SC', system-ui, sans-serif;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--surface);
+  font: 14px var(--ui);
+}
+.docs-bar,
+.docs-bar a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.docs-bar {
+  justify-content: space-between;
+  padding: 14px max(20px, (100% - 1080px)/2);
+  border-bottom: 1px solid var(--line);
+}
+.docs-bar a {
+  text-decoration: none;
+  color: var(--link);
+}
+.docs-bar a:first-child {
+  font-weight: 600;
+  font-size: 16px;
+  color: var(--ink);
+}
+.docs-bar a:hover {
+  text-decoration: underline;
+}
+redoc .redoc {
+  --font-family-base: var(--ui);
+  --sidebar-bg-color: var(--group);
+  --bg-color: var(--surface);
+  --text-color-primary: var(--ink);
+}
+redoc .redoc .tag-get {
+  --tag-color: light-dark(#6352cc, #b2a7ff);
+}
+redoc .redoc .tag-post {
+  --tag-color: var(--link);
+}
+#swagger-ui .wrapper {
+  max-width: 1120px;
+  padding-inline: 20px;
+}
+#swagger-ui .info {
+  margin: 32px 0 24px;
+}
+#swagger-ui
+  :is(
+    .info .title,
+    .opblock-tag,
+    .opblock-summary-description,
+    .btn,
+    label,
+    select,
+    p,
+    h4,
+    h5,
+    table,
+    .model,
+    .model-title,
+    .parameter__name,
+    .parameter__type
+  ) {
+  color: var(--ink);
+  font-family: var(--ui);
+}
+#swagger-ui .info .title {
+  font-size: 26px;
+  letter-spacing: -0.03em;
+}
+#swagger-ui .info a {
+  color: var(--link);
+}
+#swagger-ui .info .title small {
+  background: var(--group);
+  top: -3px;
+}
+#swagger-ui .info .title small pre {
+  color: var(--subtle);
+  font: 500 12px var(--ui);
+}
+#swagger-ui .opblock-tag {
+  font-size: 18px;
+  border: 0;
+  padding: 12px 0;
+}
+#swagger-ui .opblock-tag:hover {
+  background: none;
+}
+#swagger-ui .opblock,
+#swagger-ui section.models {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: none;
+  margin-bottom: 8px;
+}
+#swagger-ui .opblock {
+  --method: #0071e3;
+}
+#swagger-ui .opblock-get {
+  --method: #6352cc;
+}
+#swagger-ui .opblock-delete {
+  --method: #c52b24;
+}
+#swagger-ui .opblock-summary {
+  padding: 12px;
+  border-color: var(--line);
+  border-radius: 16px;
+}
+#swagger-ui .opblock-summary:hover,
+#swagger-ui .opblock-section-header,
+#swagger-ui .model-box {
+  background: var(--group);
+  box-shadow: none;
+}
+#swagger-ui .opblock-summary-method {
+  background: var(--method);
+  font: 600 12px var(--ui);
+  min-width: 68px;
+  border-radius: 9px;
+  text-shadow: none;
+}
+#swagger-ui .opblock-summary-path {
+  color: var(--ink);
+  font:
+    500 14px 'SFMono-Regular',
+    Menlo,
+    monospace;
+}
+#swagger-ui .opblock-summary-description {
+  color: var(--subtle);
+}
+#swagger-ui svg {
+  fill: var(--subtle);
+}
+#swagger-ui .btn {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  box-shadow: none;
+  background: var(--group);
+}
+#swagger-ui .btn.execute {
+  background: #0071e3;
+  color: white;
+}
+#swagger-ui :is(input, select, textarea) {
+  border-radius: 10px;
+  background-color: var(--group);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  color: var(--ink);
+}
+@media (max-width: 640px) {
+  #swagger-ui .wrapper {
+    padding-inline: 12px;
+  }
+  #swagger-ui .opblock-summary {
+    padding: 10px 6px;
+  }
+  #swagger-ui .opblock-summary-method {
+    min-width: 56px;
+    font-size: 11px;
+  }
+  #swagger-ui .opblock-summary-path {
+    font-size: 12px;
+  }
+  #swagger-ui .opblock-summary-control {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  #swagger-ui .opblock-summary-description {
+    flex-basis: 100%;
+  }
+  #swagger-ui .opblock-body {
+    overflow-x: auto;
+  }
+}
+#swagger-ui
+  :is(
+    th,
+    td,
+    .tablinks,
+    .parameter__in,
+    .response-col_status,
+    .response-col_links,
+    svg
+  ) {
+  color: var(--subtle);
+}
+#swagger-ui .tablinks[aria-selected='true'] {
+  color: var(--link);
+}
+#swagger-ui .tab-item.active span::after {
+  background: var(--link);
+}
+#swagger-ui .highlight-code span[style*='162, 252, 162'] {
+  color: #ffb0a7 !important;
+}
+#swagger-ui .opblock-summary-control {
+  min-width: 0;
+  flex: 1;
+}
+#swagger-ui .opblock-summary-control:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
+}
+#swagger-ui .view-line-link {
+  flex-shrink: 0;
+}
+#swagger-ui .opblock-body select {
+  appearance: auto;
+  background-image: none;
+  padding-right: 10px;
+}

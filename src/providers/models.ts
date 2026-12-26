@@ -1,9 +1,9 @@
 import { Context } from "hono";
 import { OpenAPIRoute } from "chanfana";
 import { z } from "zod";
-import { getApiKeyFromHeaders, fetchRoutingData } from "./shared/auth";
-import { getSupportedModels } from "../utils";
-import { matchDeployment, parseChannel } from "./shared/channel-resolver";
+import { authenticate } from "./shared/auth";
+import { matchRecord, matchWildcard } from "../utils";
+import { parseChannel } from "./shared/channel-resolver";
 import { parsePricing, resolvePricing } from "../billing";
 
 export class ModelsEndpoint extends OpenAPIRoute {
@@ -37,19 +37,8 @@ export class ModelsEndpoint extends OpenAPIRoute {
     };
 
     async handle(c: Context<HonoCustomType>) {
-        const apiKey = getApiKeyFromHeaders(c);
-        if (!apiKey) {
-            return c.json({ object: "list", data: [] });
-        }
-
-        const tokenInfo = await fetchRoutingData(c, apiKey).catch(error => {
-            console.error("Token accounting unavailable", error);
-            return c.text("Routing data unavailable. Initialize the database.", 503);
-        });
+        const tokenInfo = await authenticate(c);
         if (tokenInfo instanceof Response) return tokenInfo;
-        if (!tokenInfo) {
-            return c.text("Invalid API key", 401);
-        }
 
         let globalPricing: Record<string, ModelPricing> = {};
         try {
@@ -63,14 +52,19 @@ export class ModelsEndpoint extends OpenAPIRoute {
         for (const row of tokenInfo.channels) {
             const config = parseChannel(row);
             if (!config) continue;
-            const supported = getSupportedModels(config);
-            const names = supported.some(name => name.includes("*"))
-                ? new Set([...supported, ...Object.keys(config.deployment_mapper), ...Object.keys(config.model_pricing ?? {}), ...globallyPricedNames])
-                : supported;
-            for (const name of names) {
-                if (name.includes("*") || modelsSet.has(name)) continue;
-                const deployment = matchDeployment(config, name);
-                if (deployment && resolvePricing(config, globalPricing, name, deployment)) modelsSet.add(name);
+            const mappings = config.deployment_mapper;
+            const supported = config.supported_models.length ? config.supported_models : Object.keys(mappings);
+            const add = (name: string) => {
+                if (name.includes("*") || modelsSet.has(name)) return;
+                const deployment = matchRecord(mappings, name) ?? name;
+                if (resolvePricing(config, globalPricing, name, deployment)) modelsSet.add(name);
+            };
+            supported.forEach(add);
+            if (!supported.some(name => name.includes("*"))) continue;
+            for (const names of [Object.keys(mappings), Object.keys(config.model_pricing ?? {}), globallyPricedNames]) {
+                for (const name of names) {
+                    if (!modelsSet.has(name) && matchWildcard(supported, name)) add(name);
+                }
             }
         }
 

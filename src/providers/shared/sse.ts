@@ -4,7 +4,7 @@ const MAX_EVENT_SIZE = 4 * 1024 * 1024;
 
 export const readSse = async (
     stream: ReadableStream<Uint8Array> | undefined,
-    onEvent: (event: Record<string, any>) => Promise<void>,
+    onEvent: (event: Record<string, any>) => void | Promise<void>,
     fields?: readonly string[],
     onChunkObserved?: () => void,
 ): Promise<boolean> => {
@@ -60,7 +60,8 @@ export const readSse = async (
         if (line === "event") eventName += fragment.slice(offset, offset + Math.max(0, 128 - eventName.length));
     };
 
-    const endLine = async () => {
+    const endLine = () => {
+        let pending: void | Promise<void> = undefined;
         if (line === "data") append("\n");
         if (line === "event") label = eventName;
         if (line === "prefix" && !prefix) {
@@ -78,9 +79,9 @@ export const readSse = async (
             }
             if (event && typeof event === "object") {
                 if (label === "error" || (!event.type && label)) event.type = label;
-                await onEvent(event);
+                pending = onEvent(event);
             } else if (label === "error") {
-                await onEvent({ type: label });
+                pending = onEvent({ type: label });
             }
             label = "";
             value = "";
@@ -91,6 +92,7 @@ export const readSse = async (
         prefix = "";
         eventName = "";
         stripSpace = false;
+        return pending;
     };
 
     try {
@@ -108,7 +110,8 @@ export const readSse = async (
             newline.lastIndex = offset;
             for (let match = newline.exec(chunk); match; match = newline.exec(chunk)) {
                 consume(chunk.slice(offset, match.index));
-                await endLine();
+                const pending = endLine();
+                if (pending) await pending;
                 offset = match.index + 1;
                 if (match[0] === "\r") {
                     if (chunk[offset] === "\n") newline.lastIndex = ++offset;

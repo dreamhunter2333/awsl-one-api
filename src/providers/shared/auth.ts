@@ -3,7 +3,7 @@ import { Context } from "hono"
 import { tokenDataSchema } from "../../schemas"
 import { getJsonObjectValue } from "../../utils"
 
-export const getApiKeyFromHeaders = (c: Context<HonoCustomType>): string | null => {
+const getApiKeyFromHeaders = (c: Context<HonoCustomType>): string | null => {
     const authHeader = c.req.raw.headers.get('Authorization');
     const xApiKey = c.req.raw.headers.get('x-api-key');
 
@@ -26,7 +26,7 @@ type RoutingRow = {
     monthly_usage: number | null;
 };
 
-export const fetchRoutingData = async (c: Context<HonoCustomType>, apiKey: string, types?: readonly ChannelType[]) => {
+const fetchRoutingData = async (c: Context<HonoCustomType>, apiKey: string, types?: readonly ChannelType[]) => {
     const bindings = [apiKey, CONSTANTS.MODEL_PRICING_KEY];
     if (types) bindings.push(JSON.stringify(types));
     const typeFilter = types
@@ -65,4 +65,18 @@ export const fetchRoutingData = async (c: Context<HonoCustomType>, apiKey: strin
         pricing: result.results.find(row => row.kind === "pricing")?.value ?? null,
         channels: result.results.filter(row => row.kind === "channel"),
     };
+};
+
+export const authenticate = async (c: Context<HonoCustomType>, types?: readonly ChannelType[]) => {
+    const apiKey = getApiKeyFromHeaders(c);
+    if (!apiKey) return types
+        ? c.text("Authorization header or x-api-key not found", 401)
+        : c.json({ object: "list", data: [] });
+
+    try {
+        return await fetchRoutingData(c, apiKey, types) ?? c.text("Invalid API key", 401);
+    } catch (error) {
+        console.error("Token accounting unavailable", error);
+        return c.text("Routing data unavailable. Initialize the database.", 503);
+    }
 };

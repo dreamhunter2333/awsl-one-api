@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const modelPricingSchema = z.object({
+const modelPricingSchema = z.object({
     input: z.number().finite().nonnegative(),
     output: z.number().finite().nonnegative(),
     cache: z.number().finite().nonnegative().optional(),
@@ -33,15 +33,43 @@ export const channelConfigSchema = z.object({
 }).refine(config => config.supported_models.length > 0 || Object.keys(config.deployment_mapper).length > 0,
     "At least one supported model or deployment mapping is required");
 
+export const monthlyResetDay = z.number().int().min(1).max(31);
+export const quotaMode = z.enum(["fixed", "monthly"]);
+
 export const tokenDataSchema = z.object({
     name: z.string().trim().min(1),
     channel_keys: z.array(z.string().min(1)).transform(keys => [...new Set(keys)]),
+    quota_mode: quotaMode.optional(),
+    monthly_reset_day: monthlyResetDay.optional(),
     total_quota: z.number().finite().nonnegative(),
     daily_quota: z.number().finite().nonnegative().optional(),
     monthly_quota: z.number().finite().nonnegative().optional(),
-});
+}).refine(token => token.quota_mode !== "monthly" || (token.total_quota === 0 && (token.monthly_quota ?? 0) > 0),
+    "Monthly subscriptions require a positive monthly_quota and total_quota set to zero")
+    .refine(token => token.monthly_reset_day === undefined || token.quota_mode === "monthly",
+        "monthly_reset_day is only available for monthly subscriptions");
 
 export const proxyRequestSchema = z.object({
     model: z.string().trim().min(1),
     stream: z.boolean().optional(),
 }).passthrough();
+
+export type ChannelConfig = z.infer<typeof channelConfigSchema>;
+export type TokenConfig = z.infer<typeof tokenDataSchema>;
+export type ModelPricing = z.infer<typeof modelPricingSchema>;
+export type ProxyRequest = z.infer<typeof proxyRequestSchema>;
+
+export const dashboardSchema = z.object({
+    channelCount: z.number(),
+    tokenCount: z.number(),
+    usage: z.number(),
+    channels: z.array(z.object({
+        key: z.string(), name: z.string().nullable(), endpoint: z.string().nullable(), type: z.string().nullable(),
+    })),
+    tokens: z.array(z.object({
+        id: z.string(), name: z.string().nullable(), quota_mode: quotaMode, monthly_quota: z.number(), monthly_usage: z.number(),
+        monthly_reset_day: monthlyResetDay, total_quota: z.number(), usage: z.number(),
+    })),
+});
+
+export type DashboardData = z.infer<typeof dashboardSchema>;

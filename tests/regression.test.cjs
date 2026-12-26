@@ -1,105 +1,15 @@
-const { test, beforeEach, after } = require('node:test');
+const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { DatabaseSync } = require('node:sqlite');
-const { buildSync } = require('esbuild');
-const { mkdtempSync, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
-const path = require('node:path');
+const {
+  createUsageTracker, resolvePricing, settlePendingBilling, fetchUpstream, adminApi, testApi,
+  database, fixture, request, proxy, config, price, chatResponse, sse, auth, admin, usage,
+} = require('./fixture.cjs');
 
-const root = path.resolve(__dirname, '..');
-const output = mkdtempSync(path.join(tmpdir(), 'awsl-regression-'));
-buildSync({
-  stdin: {
-    contents: `export {default as app} from './src/index';
-      export {createUsageTracker, resolvePricing, settlePendingBilling} from './src/billing';
-      export {fetchUpstream} from './src/providers/shared/transport';
-      export {apiClient} from './frontend/src/api/client';`,
-    resolveDir: root, loader: 'ts',
-  },
-  bundle: true, platform: 'node', format: 'cjs', outfile: path.join(output, 'app.cjs'),
-  define: { 'import.meta.env.VITE_API_BASE_URL': '""' }, logLevel: 'silent',
-});
-const { app, createUsageTracker, resolvePricing, settlePendingBilling, fetchUpstream, apiClient } = require(path.join(output, 'app.cjs'));
-const originalFetch = global.fetch;
-after(() => { global.fetch = originalFetch; rmSync(output, { recursive: true, force: true }); });
 beforeEach(t => {
   t.mock.method(console, 'error', () => {});
   t.mock.method(console, 'warn', () => {});
   global.fetch = async () => { throw new Error('Unexpected external request'); };
 });
-const admin = { 'x-admin-token': 'test-admin' };
-const auth = { Authorization: 'Bearer test-token' };
-const price = { input: 1, output: 2, cache: 0.1 };
-const config = (type = 'openai', extra = {}) => ({
-  name: 'test', type, endpoint: 'https://mock.invalid/', api_key: 'upstream-secret',
-  supported_models: ['test-model'], deployment_mapper: {}, ...extra,
-});
-const chatResponse = () => Response.json({
-  choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }],
-  usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-});
-function database(t) {
-  const sqlite = new DatabaseSync(':memory:');
-  t.after(() => sqlite.close());
-  const stats = { failSql: null, beforeRun: null, afterRun: null };
-  const DB = {
-    prepare(sql) {
-      let values = [];
-      const run = () => {
-        if (stats.failSql?.(sql, values)) throw new Error('Injected DB failure');
-        const result = sqlite.prepare(sql).run(...values);
-        return { success: true, meta: { changes: Number(result.changes) } };
-      };
-      const statement = {
-        bind(...args) { values = args; return statement; },
-        async first(column) { const row = sqlite.prepare(sql).get(...values); return column ? row?.[column] ?? null : row ?? null; },
-        async all() { return { success: true, results: sqlite.prepare(sql).all(...values) }; },
-        async run() {
-          await stats.beforeRun?.(sql, values);
-          const result = run();
-          stats.afterRun?.(sql, values);
-          return result;
-        },
-        runSync: run,
-      };
-      return statement;
-    },
-    async exec(sql) { sqlite.exec(sql); },
-    async batch(statements) {
-      sqlite.exec('BEGIN');
-      try { const result = statements.map(s => s.runSync()); sqlite.exec('COMMIT'); return result; }
-      catch (error) { sqlite.exec('ROLLBACK'); throw error; }
-    },
-  };
-  return { DB, ADMIN_TOKEN: 'test-admin', sqlite, stats };
-}
-async function request(env, url, body, headers = {}, wait = true) {
-  const pending = [];
-  const response = await app.request(url, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }, env, { waitUntil(p) { pending.push(p); }, passThroughOnException() {} });
-  if (!wait) return { response, pending };
-  const text = await response.text();
-  await Promise.all(pending);
-  return { status: response.status, text, headers: response.headers };
-}
-async function fixture(t, channels = [config()], pricing = { 'test-model': price }) {
-  const env = database(t);
-  assert.equal((await request(env, '/api/admin/db_initialize', {}, admin)).status, 200);
-  assert.equal((await request(env, '/api/admin/token/test-token', {
-    name: 'test', channel_keys: [], total_quota: 1000000,
-  }, admin)).status, 200);
-  for (let i = 0; i < channels.length; i++) {
-    assert.equal((await request(env, `/api/admin/channel/test-${i}`, channels[i], admin)).status, 200);
-  }
-  assert.equal((await request(env, '/api/admin/pricing', pricing, admin)).status, 200);
-  return env;
-}
-const usage = env => env.sqlite.prepare('SELECT usage FROM api_token').get().usage;
-const proxy = (env, body = { model: 'test-model' }, route = '/v1/chat/completions', headers = auth) => request(env, route, body, headers);
-const sse = events => events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 test('reject invalid channel configuration, conversion channels and negative prices', async t => {
   const env = await fixture(t);
@@ -188,6 +98,20 @@ test('HTTP failures switch channels with three attempts maximum; client errors d
   assert.equal(calls, 1);
 });
 
+test('retry selects the top three eligible channels by priority and skips missing prices', async t => {
+  const env = await fixture(t, [1, 3, 2, 5, 4, 6].map(priority => config('openai', {
+    priority, endpoint: `https://c${priority}.invalid/`,
+    deployment_mapper: { 'test-*': priority === 6 ? 'missing' : 'priced' },
+  })), { priced: price });
+  const calls = [];
+  global.fetch = async req => {
+    calls.push(new URL(req.url).hostname);
+    return new Response('busy', { status: 503 });
+  };
+  assert.equal((await proxy(env)).status, 503);
+  assert.deepEqual(calls, ['c5.invalid', 'c4.invalid', 'c3.invalid']);
+});
+
 test('ambiguous network failure does not replay a potentially executed request', async t => {
   const env = await fixture(t, [config(), config()]);
   let calls = 0;
@@ -245,6 +169,12 @@ test('billing keeps failed settlements pending, counts them against quota, and r
   assert.equal(usage(env), 14);
   assert.equal(env.sqlite.prepare('SELECT cost FROM billing_event WHERE settled_at IS NULL').get().cost, 10);
   assert.equal(env.sqlite.prepare('SELECT usage FROM token_quota').get().usage, 24);
+  const dashboard = JSON.parse((await request(env, '/api/admin/dashboard', undefined, admin)).text).data;
+  assert.equal(dashboard.usage, 24);
+  assert.equal(dashboard.tokens[0].usage, 24);
+  const page = JSON.parse((await request(env, '/api/admin/tokens/search', {}, admin)).text).data;
+  assert.equal(page.items[0].usage, dashboard.tokens[0].usage);
+  assert.equal(page.items[0].id, dashboard.tokens[0].id);
   await request(env, '/api/admin/token/test-token', { name: 'test', channel_keys: [], total_quota: 24 }, admin);
   assert.equal((await proxy(env)).status, 402);
   env.stats.failSql = null;
@@ -283,10 +213,130 @@ test('business API 401 does not clear admin login; admin 401 does', async t => {
   Object.defineProperty(global, 'localStorage', { configurable: true, value: { getItem: key => values.get(key), removeItem: key => values.delete(key) } });
   t.after(() => descriptor ? Object.defineProperty(global, 'localStorage', descriptor) : delete global.localStorage);
   global.fetch = async () => new Response('Invalid API key', { status: 401 });
-  await assert.rejects(() => apiClient.testApi('/v1/chat/completions', 'bad', {}));
+  await assert.rejects(() => testApi('/v1/chat/completions', 'bad', {}));
   assert.equal(values.get('adminToken'), 'admin-secret');
-  await assert.rejects(() => apiClient.getChannels());
+  await assert.rejects(() => adminApi.channels({}, new AbortController().signal));
   assert.equal(values.has('adminToken'), false);
+});
+
+test('a manual reset excludes delayed pending and settled charges even after changing cycle', async t => {
+  const env = await fixture(t);
+  const db = env.sqlite;
+  assert.equal((await request(env, '/api/admin/token/test-token/reset', {}, admin)).status, 200);
+  const late = db.prepare(`INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at, settled_at)
+      SELECT ?, billing_id, 'test', 'test-model', 8, 0, datetime('now', '-1 minute'), ? FROM api_token`);
+  late.run('settled', 'done');
+  late.run('pending', null);
+  const totals = () => Object.values(db.prepare('SELECT usage, daily_usage, monthly_usage FROM token_quota').get());
+  assert.deepEqual(totals(), [0, 0, 0]);
+  await settlePendingBilling(env.DB);
+  assert.deepEqual(totals(), [0, 0, 0]);
+  db.exec(`INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at, settled_at)
+    SELECT 'after', billing_id, 'test', 'test-model', 3, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'done' FROM api_token`);
+  const plan = { name: 'test', channel_keys: [], quota_mode: 'monthly', total_quota: 0, monthly_quota: 30, monthly_reset_day: 15 };
+  assert.equal((await request(env, '/api/admin/token/test-token', plan, admin)).status, 200);
+  assert.deepEqual(totals(), [3, 3, 3]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_event WHERE settled_at IS NOT NULL').get().n, 3);
+});
+
+test('an absent cycle trigger cannot silently change custom subscriptions back to the first', async t => {
+  const env = await fixture(t);
+  const plan = { name: 'test', channel_keys: [], quota_mode: 'monthly', total_quota: 0, monthly_quota: 20 };
+  const save = config => request(env, '/api/admin/token/test-token', config, admin);
+  assert.equal((await save({ ...plan, monthly_reset_day: 15 })).status, 200);
+  env.sqlite.exec('DROP TRIGGER change_billing_cycle');
+  assert.equal((await save(plan)).status, 409);
+  assert.equal(JSON.parse(env.sqlite.prepare('SELECT value FROM api_token').get().value).monthly_reset_day, 15);
+});
+
+test('rejects partial legacy accounting tables before changing the version', async t => {
+  const env = database(t);
+  env.sqlite.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO settings VALUES ('db_version', 'v0.0.4');
+    CREATE TABLE api_token (key TEXT PRIMARY KEY, value TEXT, month_key TEXT, usage REAL);`);
+  assert.equal((await request(env, '/api/admin/db_initialize', {}, admin)).status, 409);
+  assert.equal(env.sqlite.prepare('SELECT value FROM settings').get().value, 'v0.0.4');
+});
+
+test('invalid cached counts cannot generate more charges than the input', async t => {
+  const env = await fixture(t);
+  for (const cached_tokens of [5000, 0.5]) {
+    global.fetch = async () => Response.json({ usage: { prompt_tokens: 3, prompt_tokens_details: { cached_tokens } } });
+    await proxy(env);
+    assert.equal(usage(env), 0);
+  }
+});
+
+test('custom UTC cycles clamp to month end, recover the selected day and replay in the original cycle', async t => {
+  const env = await fixture(t);
+  const db = env.sqlite;
+  const plan = { name: 'test', channel_keys: [], quota_mode: 'monthly', total_quota: 0, monthly_quota: 100, monthly_reset_day: 31 };
+  assert.equal((await request(env, '/api/admin/token/test-token', plan, admin)).status, 200);
+  const { sql } = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'token_quota'").get();
+  let now;
+  db.function('test_time', () => now);
+  db.exec(sql.replace('token_quota', 'test_quota').replaceAll("'now'", 'test_time()'));
+  const check = (date, expected) => {
+    now = date;
+    assert.equal(db.prepare('SELECT monthly_usage FROM test_quota').get().monthly_usage, expected, date);
+  };
+  const charge = (date, cost, pending = false) => db.prepare(`
+    INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at, settled_at)
+      SELECT ?, billing_id, 'ch', 'test-model', ?, 0, ?, ? FROM api_token
+  `).run(date, cost, date, pending ? null : date);
+  charge('2024-12-31T00:00:00Z', 9);
+  check('2025-01-30T23:59:59.999Z', 9);
+  check('2025-01-31T00:00:00Z', 0);
+  charge('2025-01-31T00:00:00Z', 10);
+  charge('2025-02-27T23:59:59.999Z', 12, true);
+  check('2025-02-27T23:59:59.999Z', 22);
+  check('2025-02-28T00:00:00Z', 0);
+  charge('2025-02-28T00:00:00Z', 7, true);
+  charge('2025-03-01T12:00:00Z', 5);
+  check('2025-03-30', 12);
+  await settlePendingBilling(env.DB);
+  check('2025-03-30', 12);
+  check('2025-03-31', 0);
+  charge('2025-04-30', 8);
+  check('2025-05-30', 8);
+  check('2025-05-31', 0);
+  charge('2028-02-28', 4);
+  check('2028-02-28', 4);
+  check('2028-02-29', 0);
+  assert.equal(usage(env), 55);
+});
+
+test('v0.0.4 upgrade replaces calendar billing atomically without clearing usage', async t => {
+  const env = await fixture(t);
+  const db = env.sqlite;
+  db.exec(`UPDATE settings SET value = 'v0.0.4' WHERE key = 'db_version';
+    INSERT INTO billing_event (id, token_id, channel, model, cost, estimated, occurred_at, settled_at)
+      SELECT 'before', billing_id, 'ch', 'test-model', 8, 0, datetime('now'), datetime('now') FROM api_token;
+    DROP TRIGGER change_billing_cycle;
+    DROP TRIGGER insert_billing_event;
+    DROP TRIGGER settle_billing_event;
+    DROP VIEW token_quota;
+    ALTER TABLE api_token DROP COLUMN reset_at;
+    CREATE VIEW token_quota AS SELECT * FROM api_token;`);
+  const plan = { name: 'test', channel_keys: [], quota_mode: 'monthly', total_quota: 0, monthly_quota: 9, monthly_reset_day: 15 };
+  const save = () => request(env, '/api/admin/token/test-token', plan, admin);
+  assert.equal((await save()).status, 409);
+  env.stats.failSql = sql => sql.includes('CREATE TRIGGER IF NOT EXISTS settle_billing_event');
+  assert.equal((await request(env, '/api/admin/db_initialize', {}, admin)).status, 500);
+  assert.equal(db.prepare('SELECT usage FROM token_quota').get().usage, 8);
+  assert.equal(db.prepare("SELECT value FROM settings WHERE key = 'db_version'").get().value, 'v0.0.4');
+  assert.equal(db.prepare('PRAGMA table_info(api_token)').all().some(col => col.name === 'reset_at'), false);
+  assert.equal((await save()).status, 409);
+  env.stats.failSql = null;
+  const upgraded = await Promise.all([1, 2].map(() => request(env, '/api/admin/db_initialize', {}, admin)));
+  assert.deepEqual(upgraded.map(reply => reply.status), [200, 200]);
+  assert.equal((await save()).status, 200);
+  assert.equal(db.prepare('SELECT monthly_usage FROM token_quota').get().monthly_usage, 8);
+  assert.equal((await request(env, '/api/admin/token/test-token/reset', {}, admin)).status, 200);
+  plan.monthly_reset_day = 21;
+  assert.equal((await save()).status, 200);
+  assert.equal(db.prepare('SELECT monthly_usage FROM token_quota').get().monthly_usage, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM billing_event').get().n, 1);
 });
 
 test('existing daily and monthly quotas still block requests after postpaid updates', async t => {
@@ -391,22 +441,22 @@ test('response-header deadline and client cancellation abort upstream fetch', as
 
 test('API test client preserves actual statuses, text, SSE, binary audio and image previews', async () => {
   global.fetch = async () => Response.json({ native: true }, { status: 201 });
-  assert.deepEqual(await apiClient.testApi('/v1/responses', 'local', {}), { status: 201, data: { native: true } });
+  assert.deepEqual(await testApi('/v1/responses', 'local', {}), { status: 201, data: { native: true } });
   const payload = 'data: {"native":true}\n\n';
   global.fetch = async () => new Response(payload, { headers: { 'content-type': 'text/event-stream' } });
-  assert.deepEqual(await apiClient.testApi('/v1/chat/completions', 'local', {}), { status: 200, data: payload });
+  assert.deepEqual(await testApi('/v1/chat/completions', 'local', {}), { status: 200, data: payload });
   global.fetch = async () => new Response(Uint8Array.of(0, 255), { headers: { 'content-type': 'application/octet-stream' } });
-  const audio = await apiClient.testApi('/v1/audio/speech', 'local', {});
+  const audio = await testApi('/v1/audio/speech', 'local', {});
   assert.equal(audio.data.object, 'audio');
   assert.equal(audio.data.size, 2);
   URL.revokeObjectURL(audio.data.url);
   global.fetch = async () => Response.json({ data: [{ b64_json: 'AA==' }] });
-  const image = await apiClient.testApi('/v1/images/generations', 'local', {});
+  const image = await testApi('/v1/images/generations', 'local', {});
   assert.equal(image.data.object, 'image');
   assert.equal(image.data.count, 1);
   URL.revokeObjectURL(image.data.url);
   global.fetch = async () => new Response('No pricing configured for this model', { status: 503 });
-  await assert.rejects(() => apiClient.testApi('/v1/responses', 'local', {}), /No pricing configured/);
+  await assert.rejects(() => testApi('/v1/responses', 'local', {}), /No pricing configured/);
 });
 
 test('cancelling a response stops both consumers without estimating unfinished audio', async t => {
@@ -664,7 +714,7 @@ test('API test emits split UTF-8 before SSE closes', async () => {
   let onPreview;
   const firstPreview = new Promise(resolve => { onPreview = resolve; });
   const preview = [];
-  const pending = apiClient.testApi('/v1/responses', 'test-token', {}, {
+  const pending = testApi('/v1/responses', 'test-token', {}, {
     onHeaders(status) { assert.equal(status, 202); },
     onStream(text) { preview.push(text); if (text.includes('你好')) onPreview(); },
   });
@@ -813,4 +863,113 @@ test('ordinary calls read one routing snapshot and write one usage entry each, i
   assert.equal(operations.filter(sql => sql.includes('INSERT INTO billing_event')).length, 2);
   assert.deepEqual(env.sqlite.prepare('SELECT cost FROM billing_event ORDER BY rowid').all().map(row => row.cost), [14, 0]);
   assert.equal(usage(env), 14);
+});
+
+test('catalog limits rows, masks credentials and isolates malformed configurations', async t => {
+  const env = await fixture(t, [config('openai', {name:'Alpha'}), config('claude', {name:'Beta'})]);
+  const search = (resource, body) => request(env, '/api/admin/' + resource + '/search', body, admin);
+  assert.equal((await request(env, '/api/admin/tokens/search', {})).status, 401);
+  assert.ok((await search('channels', {size:101})).status >= 400);
+  env.sqlite.exec("INSERT INTO channel_config(key,value) VALUES('broken', 'invalid')");
+  const first = await search('channels', {size:1});
+  assert.equal(first.status, 200);
+  const {items,total} = JSON.parse(first.text).data;
+  assert.equal(total, 3);
+  assert.equal(items.length,1);
+  assert.equal(items[0].name,null);
+  const second = await search('channels', {page:2,size:1});
+  assert.doesNotMatch(second.text, /upstream-secret|api_key/);
+  assert.equal(JSON.parse(second.text).data.items[0].name,'Beta');
+  const filtered = await search('channels',{type:'openai',term:'ALP'});
+  assert.equal(JSON.parse(filtered.text).data.total,1);
+  assert.deepEqual(JSON.parse((await search('channels',{page:4,size:1})).text).data,{total:3,items:[]});
+  assert.equal(JSON.parse((await search('channels',{term:'%'})).text).data.total,0);
+  const tokens = await search('tokens',{scope:'all'});
+  assert.doesNotMatch(tokens.text,/test-token/);
+  const [{id}] = JSON.parse(tokens.text).data.items;
+  const detail = '/api/admin/catalog/tokens/' + id;
+  assert.equal((await request(env, detail)).status,401);
+  assert.equal(JSON.parse((await request(env,detail,undefined,admin)).text).data.key,'test-token');
+  assert.equal((await request(env, '/api/admin/catalog/channels/test-0',undefined,admin)).status,200);
+});
+
+test('token ID operations do not overwrite a newly created token with the same key', async t => {
+  const env = await fixture(t);
+  const path = '/api/admin/tokens';
+  const config = {name:'restricted',channel_keys:['test-0'],total_quota:55};
+  const create = () => request(env,path,{key:'new-secret-key',config},admin);
+  assert.equal((await create()).status,200);
+  assert.equal((await create()).status,409);
+  const page = await request(env,path+'/search',{scope:'restricted'},admin);
+  const {total,items:[{id}]} = JSON.parse(page.text).data;
+  assert.equal(total,1);
+  assert.doesNotMatch(page.text,/new-secret-key/);
+  env.sqlite.prepare("UPDATE api_token SET usage=11 WHERE billing_id=?").run(id);
+  assert.equal((await request(env,path+'/'+id+'/reset',{},admin)).status,200);
+  assert.equal(env.sqlite.prepare("SELECT usage FROM api_token WHERE billing_id=?").get(id).usage,0);
+  assert.equal((await request(env,path,{id,config:{...config,name:'changed'}},admin)).status,200);
+  env.sqlite.prepare("DELETE FROM api_token WHERE billing_id=?").run(id);
+  assert.equal((await create()).status,200);
+  assert.equal((await request(env,path,{id,config},admin)).status,404);
+  assert.equal((await request(env,path+'/'+id+'/reset',{},admin)).status,404);
+});
+
+test('usage reports isolate UTC periods, billing identities, pending and estimated costs', async t => {
+  const env = await fixture(t);
+  const { billing_id, key } = env.sqlite.prepare('SELECT billing_id, key FROM api_token').get();
+  const insert = env.sqlite.prepare('INSERT INTO billing_event VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const now = new Date().toISOString();
+  for (let i = 0; i < 21; i++) {
+    insert.run(String(i), billing_id, 'abc', 'test-model', 10, '{"prompt_tokens":5,"cache_write_tokens":3,"cache_write_1h_tokens":2}', 1, now, null);
+  }
+  insert.run('old', billing_id, 'other', 'old', 300, null, 0, '2000-01-01T00:00:00.000Z', null);
+  const url = '/api/admin/usage';
+  const read = async path => {
+    const response = await request(env, url + path, undefined, admin);
+    assert.equal(response.status, 200, response.text);
+    assert.ok(!response.text.includes('"'+key+'"'));
+    return JSON.parse(response.text).data;
+  };
+  assert.equal((await request(env, url)).status, 401);
+  assert.equal((await request(env, url + '?days=60', undefined, admin)).status, 400);
+  const report = await read('?days=1');
+  assert.equal(report.series.length, 24);
+  assert.deepEqual(report.series.at(-1), { label: now.slice(0, 13), cost: 210, count: 21, estimated: 21, pending: 21, tokens: 168 });
+  assert.deepEqual(report.channels, [{ label: 'abc', cost: 210, count: 21 }]);
+  const page = await read('/events?days=7&channel=abc&model=test-model&token=' + billing_id + '&page=2&status=pending&bucket=' + now.slice(0, 10));
+  assert.equal(page.count, 21);
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].usage.prompt_tokens, 5);
+  assert.equal((await read('/events?status=settled')).count, 0);
+  assert.equal((await read('/events?channel=other')).cost, 0);
+});
+
+test('large embeddings retain trailing usage without buffering the vector payload', async t => {
+  const env = await fixture(t);
+  const body = JSON.stringify({ data: [{ embedding: 'A'.repeat(8 * 1024 * 1024) }], usage: { prompt_tokens: 23 } });
+  global.fetch = async () => new Response(body, { headers: { 'content-type': 'application/json' } });
+  const result = await proxy(env, { model: 'test-model', encoding_format: 'base64', input: ['hello'] }, '/v1/embeddings');
+  assert.equal(result.text, body);
+  assert.equal(usage(env), 23);
+});
+
+test('mixed-case media types preserve usage, including binary speech estimates', async t => {
+  const env = await fixture(t, [config(), config('openai-audio')]);
+  global.fetch = async () => new Response('{"usage":{"prompt_tokens":12}}', {
+    headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+  });
+  await proxy(env);
+  assert.equal(usage(env), 12);
+  global.fetch = async () => new Response('mp3', { headers: { 'content-type': 'Audio/MPEG' } });
+  assert.equal((await proxy(env, { model: 'test-model', input: 'hi' }, '/v1/audio/speech')).text, 'mp3');
+  assert.equal(usage(env), 12 + 1 + 21 * 2);
+});
+
+test('Responses stream errors suppress estimates even when followed by a completion marker', async t => {
+  const env = await fixture(t, [config('openai-responses')], { 'test-model': { ...price, request: 5 } });
+  const payload = sse([{ type: 'error', error: { message: 'failed' } },
+    { type: 'response.completed', response: { usage: null } }]);
+  global.fetch = async () => new Response(payload, { headers: { 'content-type': 'text/event-stream' } });
+  assert.equal((await proxy(env, { model: 'test-model', input: 'hi', stream: true }, '/v1/responses')).text, payload);
+  assert.equal(usage(env), 0);
 });

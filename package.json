@@ -5,17 +5,21 @@
     "deploy": "pnpm build && wrangler deploy --minify",
     "cf-typegen": "npx wrangler types --include-env=false",
     "typecheck": "tsc --noEmit",
+    "bench": "node --test tests/benchmark.cjs",
     "test": "node --test tests/regression.test.cjs",
     "test:worker": "node --test tests/worker.test.cjs",
     "check": "pnpm test && pnpm build && pnpm test:worker && pnpm -C frontend lint",
-    "build": "pnpm typecheck && pnpm -C frontend build"
+    "build": "pnpm typecheck && pnpm -C frontend build",
+    "test:e2e": "pnpm build && playwright test",
+    "test:e2e:ui": "pnpm build && playwright test --ui"
   },
   "dependencies": {
     "chanfana": "^3.7.0",
-    "hono": "^4.13.23",
+    "hono": "^4.13.26",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "esbuild": "^0.27.0",
     "miniflare": "4.20260128.0",
     "typescript": "^5.9.3",

@@ -1,4 +1,4 @@
-export type InputTokensDetails = {
+type InputTokensDetails = {
     cached_tokens?: number;
 }
 
@@ -27,19 +27,15 @@ export const normalizeUsage = (raw?: OpenAIResponsesUsage): Usage | null => {
     if (!raw || typeof raw !== "object") return null
     const counts = [raw.prompt_tokens, raw.input_tokens, raw.completion_tokens, raw.output_tokens, raw.total_tokens]
     if (counts.every(value => value == null)) return null
-    if (counts.some(value => value != null && (typeof value !== "number" || !Number.isFinite(value) || value < 0))) return null
+    if (counts.some(value => value != null && (!Number.isSafeInteger(value) || value < 0))) return null
 
     const cachedTokens =
         raw.input_tokens_details?.cached_tokens ??
         raw.prompt_tokens_details?.cached_tokens ??
         0
-    if (!Number.isFinite(cachedTokens) || cachedTokens < 0) return null
-
     const rawInputTokens = raw.prompt_tokens ?? raw.input_tokens ?? 0
-
-    const actualInputTokens = cachedTokens > 0
-        ? Math.max(0, rawInputTokens - cachedTokens)
-        : rawInputTokens
+    if (!Number.isSafeInteger(cachedTokens) || cachedTokens < 0 || cachedTokens > rawInputTokens) return null
+    const actualInputTokens = rawInputTokens - cachedTokens
 
     const completionTokens = raw.completion_tokens ?? raw.output_tokens
     const totalTokens = raw.total_tokens ?? (

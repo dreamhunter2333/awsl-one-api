@@ -20,7 +20,7 @@
 - [转发与计费约定](#转发与计费约定)：价格、配额、失败和重试规则。
 - [测试说明](tests/README.md)：回归测试、Workers/D1 集成测试与验证边界。
 - [前端开发](frontend/README.md)：管理界面入口、构建和开发配置。
-- [CI 配置](.github/workflows/check.yml)：Push/PR 自动检查；不自动部署。
+- [自动部署](.github/workflows/deploy.yml) 在 `main` 推送或手动触发时运行，通过[检查](.github/workflows/check.yml)后发布到 Cloudflare Workers。PR 只执行检查。
 
 ## 系统架构
 
@@ -65,7 +65,7 @@ flowchart TB
 | --- | --- |
 | `src/providers/index.ts` | 注册业务路由，选取已定价渠道，处理可重试的 HTTP 状态 |
 | `src/providers/shared/channel-resolver.ts` | 校验令牌、配额和请求，筛选协议与模型匹配的渠道 |
-| `src/providers/shared/provider-registry.ts` | 将九种渠道类型映射到五类原生处理器；Azure 与 OpenAI 共用同协议处理器 |
+| `src/providers/shared/provider-registry.ts` | 统一注册六条 POST 路由、允许的九种频道类型和五类用量处理器 |
 | `src/providers/shared/transport.ts` | 构造上游 URL/认证头，超时、取消、背压和原文转发 |
 | `src/providers/shared/sse.ts` 与用量工具 | 解析原生 SSE/JSON 用量与终止状态，不生成新协议响应 |
 | `src/billing.ts` | 价格选择、费用计算、转发结束后的单次结算 |
@@ -118,11 +118,6 @@ awsl-one-api/
 ├── src/
 │   ├── admin/                    # 渠道、令牌、定价、数据库管理 API
 │   ├── providers/
-│   │   ├── openai-proxy.ts       # Chat / Embeddings（含 Azure）
-│   │   ├── claude-proxy.ts       # 原生 Messages
-│   │   ├── openai-responses-proxy.ts # 原生 Responses（含 Azure）
-│   │   ├── openai-image-proxy.ts # 原生图片（含 Azure）
-│   │   ├── openai-audio-proxy.ts # 原生语音（含 Azure）
 │   │   ├── shared/              # 鉴权、路由、传输、SSE 与用量
 │   │   ├── models.ts            # 令牌可用模型列表
 │   │   └── index.ts             # 业务路由与渠道重试
@@ -136,7 +131,8 @@ awsl-one-api/
 ├── frontend/                    # React / Vite 管理界面源码
 ├── public/                      # 前端构建产物
 ├── tests/                       # 回归测试与隔离的 Workers/D1 集成测试
-├── .github/workflows/check.yml  # 自动检查，不部署
+├── .github/workflows/check.yml  # 测试、构建与依赖审计
+├── .github/workflows/deploy.yml # 发布 Worker 与已测试的前端
 ├── type.d.ts                    # 共享类型
 ├── wrangler.toml.template       # Worker 配置模板
 └── package.json
@@ -202,6 +198,24 @@ pnpm dev
 
 ### 部署到生产环境
 
+#### GitHub Actions
+
+在 GitHub 仓库的 Settings → Environments 中创建 `production`，添加三个环境 Secret。建议将该环境的部署分支限制为 `main`。
+
+| Secret | 内容 |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | 可发布目标 Worker、配置路由、读写目标 D1 和查询 Time Travel 恢复点的 Cloudflare API Token |
+| `CLOUDFLARE_ACCOUNT_ID` | 目标 Cloudflare 账户 ID |
+| `WRANGLER_TOML` | 完整的生产 Wrangler TOML 文本，保留 Worker 名称、真实路由、D1 绑定、静态资源和定时任务 |
+
+从 `wrangler.toml.template` 准备生产配置时，替换占位符并删除 `[vars]` 下的 `ADMIN_TOKEN` 示例。将 `ADMIN_TOKEN` 单独设为 Cloudflare Worker 的 Secret。首次部署新 Worker 后，先配置此 Secret 再登录管理台。请先创建 D1 数据库，并确认绑定指向目标库。工作流会初始化空库或升级受支持的旧库。
+
+推送到 `main` 会自动运行 **Deploy**。也可在 Actions → Deploy → Run workflow 选择 `main` 手动发布。检查通过后，生产任务下载同一次运行中测试过的前端产物，执行 Wrangler 试构建，再运行 [D1 升级脚本](scripts/upgrade-d1.mjs)。脚本在变更前检查 Time Travel 恢复点，变更后核对版本、令牌用量和计费触发器，全部通过后才发布 Worker 和静态资源。发布失败不会自动回滚 D1。PR、其他分支和标签只执行检查。
+
+#### 本地命令
+
+确认根目录的 `wrangler.toml` 指向生产环境后执行
+
 ```bash
 pnpm run deploy
 ```
@@ -213,7 +227,7 @@ pnpm run deploy
 
 #### 初始化数据库
 
-v0.0.4 使用新建的 D1 数据库。绑定新库后，通过管理台初始化。初始化接口遇到旧结构会返回 409，旧库数据保持原样。
+GitHub Actions 自动执行初始化和升级。手动部署时，新库或已有 v0.0.3、v0.0.4、v0.0.5 数据库可在「数据库」执行一次「初始化」升级到 v0.0.6。v0.0.3 需保留原有周期用量表，升级会沿用日、月汇总，无法还原历史单笔请求。升级会添加手动清零时间字段，更新计费视图、触发器和索引，保留配置、已有用量和流水。升级完成后才能新增、编辑令牌或手动清零。更早的版本仍会返回 409。
 
 1. 访问 `https://your-domain.com`
 2. 使用管理员 Token 登录
@@ -272,23 +286,9 @@ curl https://your-domain.com/v1/responses \
 
 #### API 测试工具
 
-管理界面内置了强大的 API 测试工具，无需额外工具即可进行 API 调试：
+在侧栏打开「API 测试」，输入业务令牌。选择 `GET /v1/models` 可查询该令牌有权使用且已定价的模型，无需填写请求体。其他六个端点使用 POST，支持编辑和格式化 JSON、发送请求和取消流式响应。
 
-**功能特性**
-
-- **🚀 一键测试**：直接在 Web 界面中测试 API 调用
-- **📝 JSON 编辑器**：支持 JSON 格式验证和语法高亮
-- **⚡ 实时响应**：显示响应时间、状态码和完整响应内容
-- **🔍 错误诊断**：自动区分 HTTP 错误和 JSON 响应，便于排查问题
-- **📋 一键复制**：支持复制 Token 和响应内容
-
-**使用步骤**
-
-1. 访问管理界面，切换到 **🧪 API 测试** 标签
-2. 输入你的 API Token（可从令牌管理页面复制）
-3. 编辑请求 JSON（预填充标准格式）
-4. 点击 **🚀 发送请求** 按钮
-5. 查看响应结果和状态信息
+响应面板显示 HTTP 状态码和耗时。流式文本预览最多显示 65,536 个字符，超出后继续接收。音频和图像支持预览与下载。切换端点会保留草稿。
 
 ### 管理功能
 
@@ -415,7 +415,26 @@ curl https://your-domain.com/v1/responses \
 
 - `name`: Token 名称，便于管理识别
 - `channel_keys`: 允许访问的频道列表，空数组表示允许所有频道
-- `total_quota`: 总配额（基础单位：1百万 token = $1.00）
+- `total_quota` 是固定方案的累计总额度。1,000,000 配额单位等于 $1，实际 Token 成本由模型定价决定。
+- `daily_quota` 和 `monthly_quota` 在固定方案下可选，0 或省略表示该周期不限。固定总额度为 0 时禁止请求。
+
+在「令牌管理」添加或编辑令牌，选择「按月订阅」，设置每月额度和重置日。例如下方配置每月 $20，每天最多 $5，每月 15 日重置。
+
+```json
+{
+  "name": "月度订阅",
+  "channel_keys": ["azure-east"],
+  "quota_mode": "monthly",
+  "total_quota": 0,
+  "monthly_quota": 20000000,
+  "monthly_reset_day": 15,
+  "daily_quota": 5000000
+}
+```
+
+月订阅要求 `monthly_quota` 大于 0，`total_quota` 设为 0。仅按月订阅可设置 `monthly_reset_day`。可选每月 1 至 28 日，或「每月最后一天」（API 使用整数 `31`），省略时默认为 1。重置时间为当日 00:00 UTC（北京时间 08:00）。月末选项自动适配平年和闰年。旧订阅原先设置的 29 或 30 日可以保持不变，改用新选项后不可再选回。余额不结转。
+
+修改重置日后立即按新周期统计用量，包含待结算费用。单纯调额会保留当前周期用量。手动清零后，清零前完成的请求保留计费流水，即使延迟入账也不会重新占用额度。修改方案不清零累计用量。切回固定方案后，累计用量重新受总额度约束。省略 `quota_mode` 或填 `fixed` 均使用原有固定方案。此处订阅只管理令牌配额，不收取订阅费。
 
 ### 转发与计费约定
 
@@ -442,14 +461,15 @@ pnpm check
 
 `pnpm check` 依次运行回归测试、前后端构建、真实 Workers/D1 集成测试和前端 lint。也可分别运行 `pnpm test`、`pnpm build`、`pnpm test:worker`、`pnpm -C frontend lint`。
 
-回归测试使用内存 SQLite；集成测试通过 Miniflare 启动 workerd、隔离的临时 D1 和本地 HTTP 模拟上游，退出后清理状态。测试不读取现有 `wrangler.toml`，不访问生产数据库或真实模型。集成测试前需先构建前端。详细覆盖见 [测试说明](tests/README.md)。`pnpm deploy` 先构建再部署。
+`pnpm test:e2e` 运行桌面和手机视口的 Chromium 测试。`pnpm bench` 在本地测量代理、模型列表、流式处理和总览，详见[本地基准](tests/README.md#本地基准)。
+
+回归测试使用内存 SQLite。集成测试通过 Miniflare 启动 workerd、隔离的临时 D1 和本地 HTTP 模拟上游，退出后清理状态。测试不读取现有 `wrangler.toml`，不访问生产数据库或真实模型。集成测试前需先构建前端。详细覆盖见 [测试说明](tests/README.md)。`pnpm deploy` 先构建再部署。
 
 ### 监控与统计
 
-- **使用量统计**：自动记录每次 API 调用的 Token 使用量
-- **费用计算**：基于模型定价自动计算费用
-- **配额管理**：支持 Token 级别的配额限制
-- **实时监控**：Web 界面实时显示使用情况和剩余配额
+总览按 UTC 显示当前小时及前 23 小时、含今天的近 7 天或近 30 天。点击图上的时间点可查看对应计费明细。切换到「费用排行」可按频道或模型查看开销。统计来自 `billing_event`，包含待结算和估算记录。未生成计费流水的请求不会进入统计，因此不能用它计算请求成功率。令牌重置配额后历史流水仍保留。
+
+已使用当前版本 D1 的实例可在「数据库」查看查询索引状态。若缺少索引，执行一次「初始化」可创建 `billing_event_time` 和 `billing_event_channel`，保留原有配置与流水。旧版本结构不兼容时初始化会拒绝执行。
 
 ### 核心优势
 
@@ -464,6 +484,12 @@ pnpm check
 - **Token 认证**：所有 API 调用需要有效的 Bearer Token
 - **管理员认证**：管理接口使用独立的管理员 Token
 - **CORS 支持**：配置跨域访问策略
+
+### 管理控制台
+
+控制台使用 React、Vite 和 shadcn/ui。访客可选择原生 API 端点、复制 JSON 或 cURL 示例，再打开测试台。cURL 示例从环境变量 `API_KEY` 读取业务令牌。测试台可使用 Ctrl / ⌘ + Enter 发送请求，切换端点会保留当前页内的草稿。最近五条请求体保存在本机，可在「最近请求」中清空。
+
+管理员可用 Ctrl / ⌘ + K 快速跳转。总览中的频道和令牌可直接进入编辑器。列表按需加载，支持服务端筛选。频道和令牌默认使用列表，可切换卡片视图并记住选择。频道卡展示近七日费用，点模型可预填 API 测试请求，实际路由由令牌权限和路由规则决定。定价表按每页 20 行展示，点击「费用试算」可估算单次文本请求的费用，展开高级费率可编辑缓存写入和图像价格。新版管理接口及兼容范围见[架构说明](ARCHITECTURE.md#管理-api)。
 
 ### API 文档
 
@@ -486,3 +512,9 @@ MIT License
 ## 🙋‍♂️ 支持
 
 如有问题或建议，请创建 Issue 或联系维护者。
+
+## 架构与界面维护
+
+- [架构图、后端文件结构与测试分层](ARCHITECTURE.md)
+- [前端主题与组件约定](DESIGN.md)
+- [验证命令与 E2E 说明](tests/README.md)

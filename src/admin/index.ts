@@ -1,11 +1,15 @@
 import { Hono } from "hono"
 import { fromHono } from 'chanfana';
+import { ChannelSearchEndpoint, TokenSearchEndpoint, ResourceDetailEndpoint } from "./catalog_api"
+import { UsageEndpoint, UsageLogEndpoint } from "./usage_api"
+import { DashboardEndpoint } from "./dashboard_api"
 import { DBInitializeEndpoint, DBStatusEndpoint } from "./db_api"
 import {
-    ChannelGetEndpoint, ChannelUpsertEndpoint, ChannelDeleteEndpoint
+    ChannelGetEndpoint, ChannelKeysEndpoint, ChannelUpsertEndpoint, ChannelDeleteEndpoint
 } from "./channel_api"
 import {
-    TokenListEndpoint, TokenUpsertEndpoint, TokenDeleteEndpoint, TokenResetUsageEndpoint
+    TokenResetByIdEndpoint, TokenDeleteByIdEndpoint,
+    TokenListEndpoint, TokenUpsertEndpoint, TokenWriteEndpoint, TokenDeleteEndpoint, TokenResetUsageEndpoint
 } from "./token_api"
 import {
     PricingGetEndpoint, PricingUpdateEndpoint
@@ -22,6 +26,7 @@ app.use('/api/admin/*', async (c, next) => {
     if (!token || !adminToken || token !== adminToken) {
         return c.text("Unauthorized", 401);
     }
+    c.header('Cache-Control', 'no-store');
     await next();
 });
 
@@ -30,6 +35,16 @@ app.get("/api/admin/auth", (c) => c.json({ success: true }));
 api.post("/api/admin/db_initialize", DBInitializeEndpoint)
 api.get("/api/admin/db_status", DBStatusEndpoint)
 
+api.post("/api/admin/channels/search", ChannelSearchEndpoint)
+api.post("/api/admin/tokens/search", TokenSearchEndpoint)
+api.post("/api/admin/tokens", TokenWriteEndpoint)
+api.post("/api/admin/tokens/:key/reset", TokenResetByIdEndpoint)
+api.delete("/api/admin/tokens/:key", TokenDeleteByIdEndpoint)
+api.get("/api/admin/catalog/:resource/:id", ResourceDetailEndpoint)
+api.get("/api/admin/usage", UsageEndpoint)
+api.get("/api/admin/usage/events", UsageLogEndpoint)
+api.get("/api/admin/dashboard", DashboardEndpoint)
+api.get("/api/admin/channel_keys", ChannelKeysEndpoint)
 api.get("/api/admin/channel", ChannelGetEndpoint)
 api.post("/api/admin/channel/:key", ChannelUpsertEndpoint)
 api.delete("/api/admin/channel/:key", ChannelDeleteEndpoint)

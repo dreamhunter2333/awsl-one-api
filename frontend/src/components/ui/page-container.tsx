@@ -1,33 +1,31 @@
-import * as React from "react"
-import { cn } from "@/lib/utils"
+import type { ReactNode } from 'react'
 
 interface PageContainerProps {
   title: string
-  description?: string
-  actions?: React.ReactNode
-  children: React.ReactNode
-  className?: string
+  actions?: ReactNode
+  children: ReactNode
 }
 
 export function PageContainer({
   title,
-  description,
   actions,
   children,
-  className,
 }: PageContainerProps) {
   return (
-    <div className={cn("p-4 md:p-5 lg:p-6 animate-in", className)}>
-      <div className="mb-5 md:mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl md:text-2xl font-bold tracking-tight">{title}</h1>
-          {description && (
-            <p className="text-muted-foreground mt-1 text-sm">{description}</p>
+    <>
+      <header className="page-toolbar">
+        <div className="page-shell flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-[23px] sm:text-[26px] leading-tight tracking-tight">
+            {title}
+          </h1>
+          {actions && (
+            <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2">
+              {actions}
+            </div>
           )}
         </div>
-        {actions && <div className="flex items-center gap-2 flex-shrink-0">{actions}</div>}
-      </div>
-      {children}
-    </div>
+      </header>
+      <div className="page-shell pb-10 pt-4">{children}</div>
+    </>
   )
 }

@@ -30,43 +30,11 @@ type ApiTokenRow = BaseDbRow & {
     monthly_usage?: number;
 }
 
-type ChannelType =
-    | "azure-openai"
-    | "openai"
-    | "azure-openai-audio"
-    | "openai-audio"
-    | "azure-openai-image"
-    | "openai-image"
-    | "claude"
-    | "openai-responses"
-    | "azure-openai-responses"
-    | undefined
-    | null;
+type ChannelConfig = import("./src/schemas").ChannelConfig;
+type ChannelType = ChannelConfig["type"];
+type ModelPricing = import("./src/schemas").ModelPricing;
 
-type ChannelConfig = {
-    name: string;
-    type: ChannelType;
-    endpoint: string;
-    api_key: string;
-    api_version?: string;
-    priority?: number;
-    weight?: number;
-    supported_models?: string[];
-    deployment_mapper: Record<string, string>;
-    model_pricing?: Record<string, ModelPricing>;
-}
-
-type Usage = {
-    prompt_tokens?: number,
-    completion_tokens?: number,
-    total_tokens?: number,
-    cached_tokens?: number,
-    cache_write_tokens?: number,
-    cache_write_1h_tokens?: number,
-    image_input_tokens?: number,
-    image_cached_tokens?: number,
-    image_output_tokens?: number,
-}
+type Usage = import("./src/cost").Usage;
 
 type UsageTracker = {
     save: (usage: Usage, estimated?: boolean) => Promise<void>;
@@ -78,24 +46,4 @@ type CommonResponse = {
     success?: boolean;
     message?: string;
     data?: any;
-}
-
-type ModelPricing = {
-    input: number;
-    output: number;
-    cache?: number;
-    cache_write?: number;
-    cache_write_1h?: number;
-    image_input?: number;
-    image_cache?: number;
-    image_output?: number;
-    request?: number;
-}
-
-type ApiTokenData = {
-    name: string;
-    channel_keys: string[];
-    total_quota: number;
-    daily_quota?: number;
-    monthly_quota?: number;
 }

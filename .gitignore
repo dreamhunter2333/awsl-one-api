@@ -33,5 +33,10 @@ lerna-debug.log*
 .DS_Store
 wrangler.toml
 public*/
+!frontend/public/
 
 *.tsbuildinfo
+
+# browser test artifacts
+playwright-report/
+test-results/

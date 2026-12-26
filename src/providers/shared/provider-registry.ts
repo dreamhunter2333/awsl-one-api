@@ -1,31 +1,45 @@
-import { Context } from "hono"
+import type { Context } from "hono";
+import type { ProxyRequest } from "../../schemas";
+import { forwardWithUsage, isEventStream } from "./transport";
+import { checkoutUsageData, handleStreamResponse } from "./openai-stream-utils";
+import { checkoutAudioSpeechUsage } from "./audio-usage-utils";
+import { checkoutImageUsage } from "./image-usage-utils";
+import { checkoutClaudeUsage } from "./claude-usage-utils";
+import { forwardResponses } from "./responses-stream-utils";
 
-import openaiProxy from "../openai-proxy"
-import openaiAudioProxy from "../openai-audio-proxy"
-import openaiImageProxy from "../openai-image-proxy"
-import claudeProxy from "../claude-proxy"
-import openaiResponsesProxy from "../openai-responses-proxy"
+type NativeRoute = {
+    types: readonly ChannelType[];
+    responses?: boolean;
+    forward: (
+        c: Context<HonoCustomType>, response: Response, tracker: UsageTracker,
+        body: ProxyRequest, remember?: (id: string) => Promise<void>
+    ) => Response;
+};
 
-type ProviderFetch = (
-    c: Context<HonoCustomType>,
-    config: ChannelConfig,
-    requestBody: any,
-    usage: UsageTracker,
-    onResponseId?: (id: string) => Promise<void>,
-) => Promise<Response>
+const openai: NativeRoute = {
+    types: ["openai", "azure-openai"],
+    forward: (c, response, tracker) => forwardWithUsage(c, response, tracker, observed =>
+        isEventStream(observed) ? handleStreamResponse(observed.body ?? undefined, tracker) : checkoutUsageData(tracker, observed)),
+};
 
-const providerMap: Record<string, ProviderFetch> = {
-    "azure-openai": openaiProxy.fetch,
-    "openai": openaiProxy.fetch,
-    "azure-openai-audio": openaiAudioProxy.fetch,
-    "openai-audio": openaiAudioProxy.fetch,
-    "azure-openai-image": openaiImageProxy.fetch,
-    "openai-image": openaiImageProxy.fetch,
-    "claude": claudeProxy.fetch,
-    "openai-responses": openaiResponsesProxy.fetch,
-    "azure-openai-responses": openaiResponsesProxy.fetch,
-}
-
-export const getProvider = (type: string): ProviderFetch | undefined => {
-    return providerMap[type]
-}
+export const routes = new Map<string, NativeRoute>([
+    ["/v1/chat/completions", openai],
+    ["/v1/embeddings", openai],
+    ["/v1/messages", {
+        types: ["claude"],
+        forward: (c, response, tracker) => forwardWithUsage(c, response, tracker, observed => checkoutClaudeUsage(tracker, observed)),
+    }],
+    ["/v1/responses", {
+        types: ["openai-responses", "azure-openai-responses"],
+        responses: true,
+        forward: forwardResponses,
+    }],
+    ["/v1/audio/speech", {
+        types: ["openai-audio", "azure-openai-audio"],
+        forward: (c, response, tracker, body) => forwardWithUsage(c, response, tracker, observed => checkoutAudioSpeechUsage(tracker, observed, body)),
+    }],
+    ["/v1/images/generations", {
+        types: ["openai-image", "azure-openai-image"],
+        forward: (c, response, tracker) => forwardWithUsage(c, response, tracker, observed => checkoutImageUsage(tracker, observed)),
+    }],
+]);

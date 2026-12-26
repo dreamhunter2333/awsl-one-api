@@ -1,5 +1,5 @@
 import { readObservedJson } from "./json-observer"
-import { drainResponse, isEventStream } from "./transport"
+import { mediaType, drainResponse, isEventStream } from "./transport"
 import { readSse } from "./sse"
 import { normalizeUsage } from "./usage-utils"
 
@@ -80,7 +80,7 @@ export const checkoutImageUsage = async (
             let completed = false
             let usage: Usage | null = null
             try {
-                await readSse(response.body ?? undefined, async event => {
+                await readSse(response.body ?? undefined, event => {
                     if (event.type === "error" || event.error) tracker.fail()
                     if (event.type === "image_generation.completed") completed = true
                     const next = normalizeImageUsage(event.usage)
@@ -92,8 +92,8 @@ export const checkoutImageUsage = async (
             }
             return
         }
-        const contentType = response.headers.get("content-type") || ""
-        if (!contentType.includes("application/json")) {
+        const contentType = mediaType(response)
+        if (contentType !== "application/json") {
             return drainResponse(response)
         }
 

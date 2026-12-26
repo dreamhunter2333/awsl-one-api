@@ -1,103 +1,88 @@
-import { Context } from "hono"
-import { getApiKeyFromHeaders, fetchRoutingData } from "./auth"
-import { RouteId, getRoutePolicy } from "./route-policy"
-import {
-    findDeploymentMapping,
-    findSupportedModel,
-    getSupportedModels,
-    getJsonObjectValue,
-} from "../../utils"
-import { channelConfigSchema, proxyRequestSchema } from "../../schemas"
+import { Context } from "hono";
+import { authenticate } from "./auth";
+import { getJsonObjectValue, matchRecord, matchWildcard } from "../../utils";
+import { channelConfigSchema, proxyRequestSchema, ProxyRequest } from "../../schemas";
+import { parsePricing, resolvePricing } from "../../billing";
 
-export type ChannelResolution = {
-    tokenId: string
-    model: string
-    pricing: string | null
-    requestBody: Record<string, any>
-    candidates: Array<{
-        channel: { key: string; config: ChannelConfig }
-        deployment: string
-    }>
-}
-
-export const orderChannels = <T extends ChannelResolution["candidates"][number]>(candidates: T[]): T[] =>
-    candidates.map(candidate => ({
-        candidate,
-        priority: candidate.channel.config.priority ?? 0,
-        rank: -Math.log1p(-Math.random()) / (candidate.channel.config.weight ?? 1),
-    })).sort((a, b) => b.priority - a.priority || a.rank - b.rank).map(({ candidate }) => candidate);
+export type Candidate = { key: string; config: ChannelConfig; deployment: string };
 
 export const parseChannel = (row: Pick<ChannelConfigRow, "value">): ChannelConfig | null => {
     const parsed = channelConfigSchema.safeParse(getJsonObjectValue(row.value));
     return parsed.success ? parsed.data : null;
 };
 
-export const matchDeployment = (config: ChannelConfig, model: string): string | null => {
-    if (!findSupportedModel(getSupportedModels(config), model)) return null;
-    return findDeploymentMapping(config.deployment_mapper, model)?.deployment ?? model;
+const MAX_ATTEMPTS = 3;
+
+export const selectChannels = (
+    candidates: Candidate[], model: string, pricing: string | null
+) => {
+    const selected: Array<Candidate & { price: ModelPricing; rank: number }> = [];
+    let global: Record<string, ModelPricing> | undefined;
+    let invalidPricing = false;
+    const getGlobal = () => {
+        if (global) return global;
+        try {
+            global = parsePricing(pricing);
+        } catch (error) {
+            console.error("Global pricing unavailable", error);
+            invalidPricing = true;
+            global = {};
+        }
+        return global;
+    };
+
+    for (const candidate of candidates) {
+        const { config, deployment } = candidate;
+        const priority = config.priority ?? 0;
+        if (selected.length === MAX_ATTEMPTS && priority < (selected[MAX_ATTEMPTS - 1].config.priority ?? 0)) continue;
+        const price = resolvePricing(config, getGlobal, model, deployment);
+        if (!price) continue;
+
+        const rank = -Math.log1p(-Math.random()) / (config.weight ?? 1);
+        const index = selected.findIndex(other => {
+            const otherPriority = other.config.priority ?? 0;
+            return priority > otherPriority || (priority === otherPriority && rank < other.rank);
+        });
+        if (index < 0 && selected.length === MAX_ATTEMPTS) continue;
+        selected.splice(index < 0 ? selected.length : index, 0, { ...candidate, price, rank });
+        if (selected.length > MAX_ATTEMPTS) selected.pop();
+    }
+    return { selected, invalidPricing };
 };
 
-export const resolveChannel = async (
-    c: Context<HonoCustomType>,
-    routeId: RouteId
-): Promise<ChannelResolution | Response> => {
-    const apiKey = getApiKeyFromHeaders(c);
-    if (!apiKey) {
-        return c.text("Authorization header or x-api-key not found", 401);
-    }
-
-    const tokenInfo = await fetchRoutingData(c, apiKey, getRoutePolicy(routeId).allowedTypes).catch(error => {
-        console.error("Token accounting unavailable", error);
-        return c.text("Routing data unavailable. Initialize the database.", 503);
-    });
+export const resolveChannel = async (c: Context<HonoCustomType>, types: readonly ChannelType[]) => {
+    const tokenInfo = await authenticate(c, types);
     if (tokenInfo instanceof Response) return tokenInfo;
-    if (!tokenInfo) {
-        return c.text("Invalid API key", 401);
-    }
+    const { tokenId, tokenData, usage, dailyUsage, monthlyUsage, pricing } = tokenInfo;
 
-    const { tokenId, tokenData, usage, dailyUsage, monthlyUsage } = tokenInfo;
+    if (tokenData.quota_mode !== "monthly" && usage >= tokenData.total_quota) return c.text("Quota exceeded", 402);
+    if (tokenData.daily_quota && dailyUsage >= tokenData.daily_quota) return c.text("Daily quota exceeded", 402);
+    if (tokenData.monthly_quota && monthlyUsage >= tokenData.monthly_quota) return c.text("Monthly quota exceeded", 402);
 
-    if (usage >= tokenData.total_quota) {
-        return c.text("Quota exceeded", 402);
-    }
-
-    if (tokenData.daily_quota != null && tokenData.daily_quota > 0 && dailyUsage >= tokenData.daily_quota) {
-        return c.text("Daily quota exceeded", 402);
-    }
-
-    if (tokenData.monthly_quota != null && tokenData.monthly_quota > 0 && monthlyUsage >= tokenData.monthly_quota) {
-        return c.text("Monthly quota exceeded", 402);
-    }
-
-    let requestBody: Record<string, any>;
+    let body: unknown;
     try {
-        requestBody = await c.req.json();
-    } catch (error) {
+        body = await c.req.json();
+    } catch {
         return c.text("Invalid JSON body", 400);
     }
-
-    const parsed = proxyRequestSchema.safeParse(requestBody);
+    const parsed = proxyRequestSchema.safeParse(body);
     if (!parsed.success) {
         return c.text("Request body must be an object with a non-empty model and an optional boolean stream", 400);
     }
-    requestBody = parsed.data;
-    const model = requestBody.model;
-
-    const candidates: ChannelResolution["candidates"] = [];
-
+    const requestBody: ProxyRequest = parsed.data;
+    const { model } = requestBody;
+    const candidates: Candidate[] = [];
     for (const row of tokenInfo.channels) {
         const config = parseChannel(row);
         if (!config) continue;
-        const deployment = matchDeployment(config, model);
-        if (deployment) candidates.push({ channel: { key: row.key, config }, deployment });
+        const supported = config.supported_models;
+        if (supported.length && !supported.includes(model) && !matchWildcard(supported, model)) continue;
+        const mapped = matchRecord(config.deployment_mapper, model);
+        if (!supported.length && !mapped) continue;
+        candidates.push({ key: row.key, config, deployment: mapped ?? model });
     }
-
-    if (candidates.length === 0) {
+    if (!candidates.length) {
         return c.text(`Model not supported: ${model}. Please configure supported_models or deployment_mapper.`, 400);
     }
-
-    return {
-        tokenId, model, requestBody, pricing: tokenInfo.pricing,
-        candidates,
-    };
-}
+    return { tokenId, model, requestBody, pricing, candidates };
+};

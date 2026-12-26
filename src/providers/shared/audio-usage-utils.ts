@@ -1,5 +1,5 @@
 import { checkoutUsageData } from "./openai-stream-utils"
-import { drainResponse, isEventStream } from "./transport"
+import { mediaType, drainResponse, isEventStream } from "./transport"
 import { readSse } from "./sse"
 import { normalizeUsage } from "./usage-utils"
 
@@ -64,7 +64,7 @@ export const checkoutAudioSpeechUsage = async (
             let usage: Usage | null = null
             let estimated = false
             try {
-                await readSse(response.body ?? undefined, async event => {
+                await readSse(response.body ?? undefined, event => {
                     if (event.type === "error" || event.error) { failed = true; tracker.fail() }
                     const actual = normalizeUsage(event.usage)
                     if (actual) usage = actual
@@ -80,8 +80,8 @@ export const checkoutAudioSpeechUsage = async (
             }
             return
         }
-        const contentType = response.headers.get("content-type") || ""
-        if (contentType.includes("application/json")) {
+        const contentType = mediaType(response)
+        if (contentType === "application/json") {
             await checkoutUsageData(tracker, response)
             return
         }

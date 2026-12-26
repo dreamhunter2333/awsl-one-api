@@ -1,103 +1,80 @@
-import { useEffect } from 'react'
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
+import { Suspense, useEffect, useState } from 'react'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { DeferredView } from './app/DeferredView'
+import { groups } from './app/routes'
+import { NotFound } from './app/NotFound'
 import { AppLayout } from './components/layout/AppLayout'
 import { Toaster } from './components/ui/toaster'
-import { setErrorHandlers } from './api/client'
-import { useAuthStore } from './store/auth'
-import { Dashboard } from './pages/Dashboard'
-import { Channels } from './pages/Channels'
-import { Tokens } from './pages/Tokens'
-import { Pricing } from './pages/Pricing'
-import { ApiTest } from './pages/ApiTest'
-import { Database } from './pages/Database'
-import { NotFound } from './pages/NotFound'
+import { useSession, watchSession } from './features/session/session'
+import { ApiError } from './api/http'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-})
-
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuthStore()
-
-  if (isLoading) {
-    return null
-  }
-
-  if (!isAuthenticated) {
-    return <Navigate to="/" replace />
-  }
-
-  return <>{children}</>
-}
-
-function App() {
-  const { checkAuth, logout, isAuthenticated } = useAuthStore()
-
-  useEffect(() => {
-    setErrorHandlers({ onUnauthorized: logout })
-    return () => setErrorHandlers({})
-  }, [logout])
-
-  useEffect(() => {
-    if (!isAuthenticated) queryClient.clear()
-  }, [isAuthenticated])
-
-  useEffect(() => {
-    checkAuth()
-  }, [checkAuth])
-
+function Console({ admin }: { admin: boolean }) {
+  const [client] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: (count, error) =>
+              count < 1 &&
+              (!(error instanceof ApiError) ||
+                error.status === 0 ||
+                error.status >= 500),
+            refetchOnWindowFocus: false,
+          },
+        },
+      }),
+  )
+  useEffect(() => () => client.clear(), [client])
   return (
-    <QueryClientProvider client={queryClient}>
-      <Router>
-        <AppLayout>
+    <QueryClientProvider client={client}>
+      <AppLayout>
+        <Suspense
+          fallback={
+            <p role="status" className="page-shell">
+              正在加载…
+            </p>
+          }
+        >
           <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/api-test" element={<ApiTest />} />
-            <Route
-              path="/channels"
-              element={
-                <ProtectedRoute>
-                  <Channels />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/tokens"
-              element={
-                <ProtectedRoute>
-                  <Tokens />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/pricing"
-              element={
-                <ProtectedRoute>
-                  <Pricing />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/database"
-              element={
-                <ProtectedRoute>
-                  <Database />
-                </ProtectedRoute>
-              }
-            />
+            {groups.flatMap((group) =>
+              group.items.map(({ path, view: View }) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={
+                    group.admin && !admin ? (
+                      <Navigate to="/" replace />
+                    ) : (
+                      <DeferredView key={path}>
+                        <View />
+                      </DeferredView>
+                    )
+                  }
+                />
+              )),
+            )}
             <Route path="*" element={<NotFound />} />
           </Routes>
-        </AppLayout>
-        <Toaster />
-      </Router>
+        </Suspense>
+      </AppLayout>
     </QueryClientProvider>
   )
 }
 
-export default App
+export default function App() {
+  const status = useSession((s) => s.status)
+  useEffect(watchSession, [])
+  return (
+    <BrowserRouter>
+      {status === 'checking' ? (
+        <p role="status" className="page-shell">
+          正在验证身份…
+        </p>
+      ) : (
+        <Console key={status} admin={status === 'admin'} />
+      )}
+      <Toaster />
+    </BrowserRouter>
+  )
+}

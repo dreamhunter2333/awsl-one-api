@@ -1,9 +1,10 @@
 import { readObservedJson } from "./json-observer"
 import { OpenAIResponsesResponse, extractUsageFromResponse, estimateUsageFromBodies } from "./usage-utils"
 import { readSse } from "./sse"
-import { drainResponse } from "./transport"
+import type { Context } from "hono"
+import { mediaType, drainResponse, isEventStream, forwardWithUsage } from "./transport"
 
-export const handleStreamResponse = async (
+const handleStreamResponse = async (
     stream: ReadableStream<Uint8Array> | undefined,
     requestBody: unknown,
     tracker: UsageTracker,
@@ -12,39 +13,43 @@ export const handleStreamResponse = async (
 ): Promise<void> => {
     let usage: Usage | null = null
     let completed = false
+    let failed = false
     let canEstimate = false
     let output = ""
     try {
-        await readSse(stream, async event => {
-            if (event.type === "error" || event.type === "response.failed" || event.type === "response.cancelled") tracker.fail()
-            if (remember && event.response?.store !== false && typeof event.response?.id === "string" &&
-                ["response.created", "response.completed", "response.incomplete"].includes(event.type)) {
-                await remember(event.response.id)
+        await readSse(stream, event => {
+            if (event.type === "error" || event.type === "response.failed" || event.type === "response.cancelled" || event.error || event.response?.error) {
+                failed = true
+                tracker.fail()
             }
             if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
                 output += event.delta.slice(0, Math.max(0, 200_000 - output.length))
             }
             if (event.type === "response.completed" || event.type === "response.incomplete") {
                 completed = true
-                canEstimate = event.type === "response.completed"
+                canEstimate = event.type === "response.completed" && (event.response?.status ?? "completed") === "completed"
                 usage = extractUsageFromResponse(event.response)
+            }
+            if (remember && event.response?.store !== false && typeof event.response?.id === "string" &&
+                ["response.created", "response.completed", "response.incomplete"].includes(event.type)) {
+                return remember(event.response.id)
             }
         }, undefined, chunkObserved)
     } finally {
         if (!completed) tracker.fail()
-        const result = usage ?? (canEstimate ? estimateUsageFromBodies(requestBody, undefined, output) : null)
+        const result = usage ?? (!failed && canEstimate ? estimateUsageFromBodies(requestBody, undefined, output) : null)
         if (result) await tracker.save(result, usage == null)
         else tracker.fail()
     }
 }
 
-export const checkoutResponsesUsageData = async (
+const checkoutResponsesUsageData = async (
     tracker: UsageTracker,
     response: Response,
     requestBody: unknown,
     remember?: (id: string) => Promise<void>,
 ): Promise<void> => {
-    if (!response.headers.get("content-type")?.includes("application/json")) return drainResponse(response)
+    if (mediaType(response) !== "application/json") return drainResponse(response)
     const body = await readObservedJson<OpenAIResponsesResponse & { id?: string; error?: unknown; status?: string; store?: boolean }>(response)
     if (body.error || body.status === "failed") { tracker.fail(); return }
     const actual = extractUsageFromResponse(body)
@@ -54,4 +59,26 @@ export const checkoutResponsesUsageData = async (
     if (remember && body.store !== false && typeof body.id === "string" && (body.status === "completed" || body.status === "incomplete" || !body.status)) {
         await remember(body.id)
     }
+}
+
+export const forwardResponses = (
+    c: Context<HonoCustomType>, response: Response, usage: UsageTracker,
+    requestBody: unknown, onResponseId?: (id: string) => Promise<void>,
+): Response => {
+    let recordedId: string | undefined;
+    const remember = onResponseId && (async (id: string) => {
+        if (id === recordedId) return;
+        try {
+            await onResponseId(id).catch(() => onResponseId(id));
+            recordedId = id;
+        } catch (error) {
+            console.error("Unable to retain Responses channel affinity", error);
+        }
+    });
+
+    const streaming = isEventStream(response);
+    return forwardWithUsage(c, response, usage, (observed, chunkObserved) => streaming
+        ? handleStreamResponse(observed.body ?? undefined, requestBody, usage, remember, chunkObserved)
+        : checkoutResponsesUsageData(usage, observed, requestBody, remember),
+    remember ? (streaming ? "chunk" : "eof") : undefined);
 }

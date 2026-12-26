@@ -2,9 +2,19 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%231D4ED8%22/%3E%3Cpath d=%22M37 6 17 36h13l-3 22 20-31H34l3-21Z%22 fill=%22none%22 stroke=%22%23EFF6FF%22 stroke-width=%225%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E" />
+    <link rel="icon" href="/mark.svg" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const theme = localStorage.getItem('theme') ?? 'light';
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.dataset.theme = theme;
+          document.querySelector('meta[name="color-scheme"]').content = theme;
+        }
+      } catch {}
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Awsl One API - 管理控制台</title>
+    <title>AWSL One API - 管理控制台</title>
   </head>
   <body>
     <div id="root"></div>

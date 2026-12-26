@@ -27,7 +27,10 @@ export const buildUpstreamRequest = (
 ): Request => {
     const pathname = new URL(request.url).pathname;
     const headers = upstreamHeaders(request);
-    const azure = config.type?.startsWith("azure-");
+    if (body.stream && (config.type === "openai" || config.type === "azure-openai")) {
+        body.stream_options = { ...body.stream_options, include_usage: true };
+    }
+    const azure = config.type.startsWith("azure-");
     if (!azure) {
         const claude = config.type === "claude";
         headers.set(claude ? "x-api-key" : "Authorization", claude ? config.api_key : `Bearer ${config.api_key}`);
@@ -51,10 +54,9 @@ export const buildUpstreamRequest = (
     url.hash = "";
     if (config.api_version) url.searchParams.set("api-version", config.api_version);
     headers.set("api-key", config.api_key);
-    const upstreamBody = { ...body };
-    if (!exact && !v1 && config.type === "azure-openai-image") delete upstreamBody.model;
+    if (!exact && !v1 && config.type === "azure-openai-image") delete body.model;
     return new Request(url, {
-        method: request.method, headers, body: JSON.stringify(upstreamBody),
+        method: request.method, headers, body: JSON.stringify(body),
     });
 };
 
@@ -76,9 +78,10 @@ export const fetchUpstream = async (request: Request, clientSignal: AbortSignal)
     }
 };
 
-export const isEventStream = (response: Response): boolean => {
-    return response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "text/event-stream";
-};
+export const mediaType = (response: Response): string =>
+    response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
+
+export const isEventStream = (response: Response): boolean => mediaType(response) === "text/event-stream";
 
 export const isRetryableStatus = (status: number): boolean => {
     return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
