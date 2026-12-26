@@ -3,14 +3,14 @@ import { HTTPException } from 'hono/http-exception'
 import { cors } from 'hono/cors';
 import { api as providerApi } from './providers'
 import { api as adminApi } from './admin'
-import { fromHono, getReDocUI, getSwaggerUI } from 'chanfana';
+import { fromHono, getReDocUI } from 'chanfana';
 import { settlePendingBilling } from './billing';
 
 const app = new Hono<HonoCustomType>()
 const schemaUrl = '/api/openapi.json'
 
-function documentation(html: string) {
-    return html
+function redocPage() {
+    return getReDocUI(schemaUrl)
         .replace(/<link (?:rel="shortcut icon"|href="https:\/\/fonts\.googleapis\.com)[^>]*>/g, '')
         .replace('</head>', `<link rel="icon" href="/mark.svg">
             <link rel="stylesheet" href="/docs.css">
@@ -27,8 +27,7 @@ function documentation(html: string) {
         </nav>`)
 }
 
-app.get('/api/docs', c => c.html(documentation(getSwaggerUI(schemaUrl))))
-app.get('/api/redocs', c => c.html(documentation(getReDocUI(schemaUrl))))
+app.get('/api/redocs', c => c.html(redocPage()))
 
 const openapi = fromHono(app, {
   schema: {
@@ -37,7 +36,7 @@ const openapi = fromHono(app, {
       version: '1.0.0',
     }
   },
-  docs_url: null,
+  docs_url: '/api/docs',
   redoc_url: null,
   openapi_url: schemaUrl
 });
