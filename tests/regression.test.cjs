@@ -1019,3 +1019,20 @@ test('invalid OpenAI cache writes cannot create negative or overlapping billed i
     assert.equal(usage(env), 0);
   }
 });
+
+test('reported cache lifetimes take precedence over the requested TTL without double charging', async t => {
+  const env = await fixture(t, [config('azure-openai-responses')], {
+    'test-model': { input: 1, output: 5, cache_write: 1.25, cache_write_12h: 2.5 },
+  });
+  for (const [ttl, short, extended] of [['30m', 0, 100], ['12h', 100, 0], ['12h', 80, 20]]) {
+    global.fetch = async () => Response.json({ status: 'completed', usage: {
+      input_tokens: 105, output_tokens: 2, input_tokens_details: {
+        cache_write_tokens: 100, cache_write_tokens_details: { ttl_30m_tokens: short, ttl_12h_tokens: extended },
+      },
+    } });
+    const before = usage(env);
+    const response = await proxy(env, { model: 'test-model', prompt_cache_options: { ttl } }, '/v1/responses');
+    assert.equal(response.status, 200);
+    assert.equal(usage(env) - before, 15 + short * 1.25 + extended * 2.5);
+  }
+});

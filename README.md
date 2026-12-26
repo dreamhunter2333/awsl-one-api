@@ -411,7 +411,7 @@ Chat、向量和图片渠道使用资源主机加 `/openai/v1`，不填 API 版�
 | GPT-Image-2.6 两款，图片 | 8 | 2 | — | — | 30 |
 | [text-embedding-3-small](https://developers.openai.com/api/docs/models/text-embedding-3-small) | 0.02 | — | — | — | — |
 
-Luna 和 Terra 设置 `long_context_threshold=272000`、`long_input_multiplier=2`、`long_output_multiplier=1.5`。总输入含缓存读写，严格超过阈值才对整次请求应用倍率。普通输入不重复计入缓存读写。按上游报告的 `cache_write_tokens` 和 `cache_write` 计价，Responses 请求的 `prompt_cache_options.ttl` 为 `12h` 时使用 `cache_write_12h`。未配置倍率的模型仍按基础价格计费。
+Luna 和 Terra 设置 `long_context_threshold=272000`、`long_input_multiplier=2`、`long_output_multiplier=1.5`。总输入含缓存读写，严格超过阈值才对整次请求应用倍率。普通输入不重复计入缓存读写。按上游报告的 `cache_write_tokens` 和 `cache_write` 计价，12 小时写入按 `cache_write_12h` 单价计费。优先使用上游 `cache_write_tokens_details` 中的时长明细，缺少明细时按 Responses 请求的 `prompt_cache_options.ttl` 区分。未配置倍率的模型仍按基础价格计费。
 
 ### Token 配置
 
