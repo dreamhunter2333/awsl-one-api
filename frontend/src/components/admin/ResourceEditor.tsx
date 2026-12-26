@@ -103,7 +103,7 @@ export function ResourceEditor<T>({
                 value={key}
                 disabled={!!item}
                 onChange={(e) => setKey(e.target.value)}
-                placeholder={tokens ? 'sk-…' : 'azure-gpt4-east'}
+                placeholder={tokens ? 'sk-…' : 'azure-chat-east'}
               />
               {tokens && !item && (
                 <Button

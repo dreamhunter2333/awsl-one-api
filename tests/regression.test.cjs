@@ -977,3 +977,45 @@ test('Responses stream errors suppress estimates even when followed by a complet
   assert.equal((await proxy(env, { model: 'test-model', input: 'hi', stream: true }, '/v1/responses')).text, payload);
   assert.equal(usage(env), 0);
 });
+
+test('Chat and Responses bill cache writes once and switch the entire request above the long input threshold', async t => {
+  const rate = { input: 1, output: 5, cache: 0.05, cache_write: 1.25, cache_write_12h: 2.5,
+    long_context_threshold: 272000, long_input_multiplier: 2, long_output_multiplier: 1.5, request: 7 };
+  const env = await fixture(t, [config('azure-openai'), config('azure-openai-responses')], { 'test-model': rate });
+  await request(env, '/api/admin/token/test-token', { name: 'test', channel_keys: [], total_quota: 5000000 }, admin);
+  for (const chat of [true, false]) {
+    for (const stream of [false, true]) {
+      for (const input of [272000, 272001]) {
+        const details = { cached_tokens: 1000, cache_write_tokens: 400 };
+        const usageData = chat
+          ? { prompt_tokens: input, completion_tokens: 6, prompt_tokens_details: details }
+          : { input_tokens: input, output_tokens: 6, input_tokens_details: details };
+        const body = { status: 'completed', usage: usageData };
+        const event = chat ? body : { type: 'response.completed', response: body };
+        global.fetch = async () => stream ? new Response(sse([event]), { headers: { 'content-type': 'text/event-stream' } }) : Response.json(body);
+        const long = input > 272000;
+        const before = usage(env);
+        const extra = chat ? {} : { prompt_cache_options: { ttl: '12h' } };
+        const response = await proxy(env, { model: 'test-model', stream, ...extra }, chat ? '/v1/chat/completions' : '/v1/responses');
+        assert.equal(response.status, 200);
+        const inputCost = input - 1400 + 50 + (chat ? 500 : 1000);
+        assert.equal(usage(env) - before, inputCost * (long ? 2 : 1) + (long ? 45 : 30) + 7);
+        const data = JSON.parse(env.sqlite.prepare('SELECT usage FROM billing_event ORDER BY rowid DESC LIMIT 1').get().usage);
+        assert.equal(data.total_tokens, input + 6);
+        assert.equal(data.prompt_tokens, input - 1400);
+        assert.equal(data.cache_write_12h_tokens, chat ? undefined : 400);
+      }
+    }
+  }
+});
+
+test('invalid OpenAI cache writes cannot create negative or overlapping billed input', async t => {
+  const env = await fixture(t);
+  for (const writes of [-1, 0.5, 7]) {
+    global.fetch = async () => Response.json({ usage: {
+      prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: writes },
+    } });
+    assert.equal((await proxy(env)).status, 200);
+    assert.equal(usage(env), 0);
+  }
+});

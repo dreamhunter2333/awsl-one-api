@@ -260,7 +260,7 @@ test('频道和令牌创建、编辑、删除闭环', async ({
 test('定价编辑保存和数据库初始化', async ({ page, isMobile }) => {
   await login(page)
   await navigate(page, '定价管理', isMobile)
-  await page.getByLabel('输入倍率 1', { exact: true }).fill('1.5')
+  await page.getByLabel('输入单价 1', { exact: true }).fill('1.5')
   await expect(page.getByLabel('试算费用 1', { exact: true })).toBeHidden()
   await page.getByRole('button', { name: '费用试算' }).click()
   await expect(page.getByLabel('试算费用 1', { exact: true })).toHaveText(
@@ -273,7 +273,7 @@ test('定价编辑保存和数据库初始化', async ({ page, isMobile }) => {
   await page.getByRole('button', { name: '保存定价' }).click()
   await expect(page.getByText('定价配置已保存', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByLabel('输入倍率 1', { exact: true })).toHaveValue(
+  await expect(page.getByLabel('输入单价 1', { exact: true })).toHaveValue(
     '1.5',
   )
   await navigate(page, '数据库', isMobile)
@@ -316,6 +316,12 @@ test('模型列表按令牌权限发出 GET 请求，切回对话保留草稿', 
   await page.getByLabel('API 令牌', { exact: true }).fill('e2e-business')
   const endpoint = page.getByRole('combobox', { name: '端点', exact: true })
   const editor = page.locator('#test-body')
+  await expect(editor).toHaveValue(/"model": "gpt-6-luna"/)
+  await expect(editor).toHaveValue(/"max_completion_tokens"/)
+  await pick(endpoint, '/v1/images/generations')
+  await expect(editor).toHaveValue(/"model": "gpt-image-2.6-flare"/)
+  await pick(endpoint, '/v1/chat/completions')
+  await expect(editor).toHaveValue(/"model": "gpt-6-luna"/)
   await editor.fill('{"model":"draft"}')
   await pick(endpoint, '/v1/models')
   await expect(editor).toHaveCount(0)
@@ -482,6 +488,10 @@ test('定价拒绝重复模型并保留高级费率', async ({ page, request }) 
         cache: 0,
         cache_write: 3,
         cache_write_1h: 4,
+        cache_write_12h: 5,
+        long_context_threshold: 272000,
+        long_input_multiplier: 2,
+        long_output_multiplier: 1.5,
         image_input: 5,
         image_cache: 6,
         image_output: 7,
@@ -493,10 +503,17 @@ test('定价拒绝重复模型并保留高级费率', async ({ page, request }) 
       .fill(JSON.stringify(advanced))
     await page.getByRole('button', { name: '表格', exact: true }).click()
     await page.getByRole('button', { name: '高级费率' }).click()
+    await expect(page.getByLabel('12 小时缓存写入', { exact: true })).toHaveValue('5')
+    await expect(page.getByLabel('长上下文阈值（输入 Token）')).toHaveValue('272000')
     const imagePrice = page.getByLabel('图像输出', { exact: true })
     await expect(imagePrice).toHaveValue('7')
     await imagePrice.fill('9')
     advanced['e2e-chat'].image_output = 9
+    await page.getByRole('button', { name: '费用试算' }).click()
+    await page.getByLabel('未缓存输入', { exact: true }).fill('272001')
+    await page.getByLabel('写入总数', { exact: true }).fill('10')
+    await page.getByLabel('其中 12 小时写入', { exact: true }).fill('5')
+    await expect(page.getByLabel('试算费用 1', { exact: true })).toHaveText('$0.54559')
     await page.getByRole('button', { name: '保存定价' }).click()
     await expect
       .poll(

@@ -2,15 +2,14 @@ export const endpoints = {
   '/v1/chat/completions': {
     title: '对话补全',
     body: {
-      model: 'gpt-3.5-turbo',
+      model: 'gpt-6-luna',
       messages: [
         {
           role: 'user',
           content: 'Hello, how are you?',
         },
       ],
-      temperature: 0.7,
-      max_tokens: 100,
+      max_completion_tokens: 256,
     },
   },
   '/v1/messages': {
@@ -29,14 +28,14 @@ export const endpoints = {
   '/v1/responses': {
     title: 'Responses',
     body: {
-      model: 'gpt-4o-mini',
+      model: 'gpt-6-luna',
       input: 'Hello, Responses API!',
     },
   },
   '/v1/audio/speech': {
     title: '语音合成',
     body: {
-      model: 'gpt-4o-mini-tts',
+      model: 'your-speech-model',
       input: 'The quick brown fox jumped over the lazy dog',
       voice: 'alloy',
     },
@@ -44,10 +43,10 @@ export const endpoints = {
   '/v1/images/generations': {
     title: '图像生成',
     body: {
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.6-flare',
       prompt: 'A clean product dashboard screenshot with crisp typography',
       size: '1024x1024',
-      quality: 'high',
+      quality: 'low',
       n: 1,
     },
   },

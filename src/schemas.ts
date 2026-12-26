@@ -6,6 +6,11 @@ const modelPricingSchema = z.object({
     cache: z.number().finite().nonnegative().optional(),
     cache_write: z.number().finite().nonnegative().optional(),
     cache_write_1h: z.number().finite().nonnegative().optional(),
+    cache_write_12h: z.number().finite().nonnegative().optional(),
+    long_context_threshold: z.number().int().positive().optional()
+        .describe("Apply long rates to the whole request above this many input tokens, including cache reads and writes."),
+    long_input_multiplier: z.number().finite().nonnegative().optional().describe("Multiplier for input, cache reads and writes."),
+    long_output_multiplier: z.number().finite().nonnegative().optional().describe("Multiplier for output."),
     image_input: z.number().finite().nonnegative().optional(),
     image_cache: z.number().finite().nonnegative().optional(),
     image_output: z.number().finite().nonnegative().optional(),

@@ -28,7 +28,7 @@ const handleStreamResponse = async (
             if (event.type === "response.completed" || event.type === "response.incomplete") {
                 completed = true
                 canEstimate = event.type === "response.completed" && (event.response?.status ?? "completed") === "completed"
-                usage = extractUsageFromResponse(event.response)
+                usage = extractUsageFromResponse(event.response, requestBody)
             }
             if (remember && event.response?.store !== false && typeof event.response?.id === "string" &&
                 ["response.created", "response.completed", "response.incomplete"].includes(event.type)) {
@@ -52,7 +52,7 @@ const checkoutResponsesUsageData = async (
     if (mediaType(response) !== "application/json") return drainResponse(response)
     const body = await readObservedJson<OpenAIResponsesResponse & { id?: string; error?: unknown; status?: string; store?: boolean }>(response)
     if (body.error || body.status === "failed") { tracker.fail(); return }
-    const actual = extractUsageFromResponse(body)
+    const actual = extractUsageFromResponse(body, requestBody)
     const usage = actual ?? (body.status === "completed" ? estimateUsageFromBodies(requestBody, body) : null)
     if (usage) await tracker.save(usage, actual == null)
     else tracker.fail()

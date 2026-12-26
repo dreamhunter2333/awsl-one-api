@@ -23,6 +23,7 @@ const names: Record<string, string> = {
   cached_tokens: '缓存读取',
   cache_write_tokens: '写入缓存',
   cache_write_1h_tokens: '其中 1 小时缓存',
+  cache_write_12h_tokens: '其中 12 小时缓存',
   image_input_tokens: '图像输入',
   image_output_tokens: '图像输出',
   image_cached_tokens: '图像缓存',

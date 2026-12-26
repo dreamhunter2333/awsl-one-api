@@ -13,6 +13,17 @@ import { cn } from '@/lib/utils'
 import { Plus, RefreshCw, DollarSign, Check, Search } from 'lucide-react'
 import { PageContainer } from '@/components/ui/page-container'
 
+const usageLabels = {
+  prompt_tokens: '未缓存输入',
+  completion_tokens: '输出 Token',
+  cached_tokens: '读取缓存',
+  cache_write_tokens: '写入总数',
+  cache_write_12h_tokens: '其中 12 小时写入',
+  image_input_tokens: '图像输入 Token',
+  image_cached_tokens: '图像缓存 Token',
+  image_output_tokens: '图像输出 Token',
+}
+
 export default function PricingPage() {
   const {
     rows,
@@ -31,10 +42,15 @@ export default function PricingPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [page, setPage] = useState(0)
   const [estimating, setEstimating] = useState(false)
-  const [usage, setUsage] = useState({
+  const [usage, setUsage] = useState<Record<keyof typeof usageLabels, number>>({
     prompt_tokens: 1000,
     completion_tokens: 500,
     cached_tokens: 0,
+    cache_write_tokens: 0,
+    cache_write_12h_tokens: 0,
+    image_input_tokens: 0,
+    image_cached_tokens: 0,
+    image_output_tokens: 0,
   })
   const term = searchQuery.trim().toLowerCase()
   const matches = isJson
@@ -124,7 +140,7 @@ export default function PricingPage() {
               onChange={(e) => editJson(e.target.value)}
             />
             <p className="mt-3 break-words text-xs leading-6 text-muted-foreground">
-              可选费率：cache_write、cache_write_1h、image_input、image_cache、image_output。
+              支持按缓存时长、图像用量和长上下文配置费率。长上下文阈值包含缓存读取和写入。
             </p>
           </div>
         ) : (
@@ -176,22 +192,16 @@ export default function PricingPage() {
                 </div>
               </div>
               {estimating && (
-                <section className="bg-muted/40 p-4 grid grid-cols-3 gap-2 sm:gap-4 items-center sm:grid-cols-[1.5fr_1fr_1fr_1fr]">
-                  <div className="max-sm:col-span-3">
+                <section className="bg-muted/40 p-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="col-span-full">
                     <h2 className="flex items-center gap-2">单次费用试算</h2>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      按表内费率计算，含按次费用。频道专属定价优先。
+                      输入、输出和缓存分别填写。12 小时写入计入写入总数。超过阈值后整次按长上下文费率试算。
                     </p>
                   </div>
-                  {(
-                    [
-                      'prompt_tokens',
-                      'completion_tokens',
-                      'cached_tokens',
-                    ] as const
-                  ).map((key, i) => (
+                  {(Object.keys(usageLabels) as (keyof typeof usageLabels)[]).map((key) => (
                     <label className="text-xs text-muted-foreground" key={key}>
-                      {['未缓存输入', '输出 Token', '读取缓存'][i]}
+                      {usageLabels[key]}
                       <Input
                         className="mt-1 text-foreground"
                         type="number"

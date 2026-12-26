@@ -9,6 +9,10 @@ import { fields, type PricingRow } from './usePricing'
 const advanced = [
   ['cache_write', '缓存写入'],
   ['cache_write_1h', '一小时缓存写入'],
+  ['cache_write_12h', '12 小时缓存写入'],
+  ['long_context_threshold', '长上下文阈值（输入 Token）'],
+  ['long_input_multiplier', '长输入及缓存倍率'],
+  ['long_output_multiplier', '长输出倍率'],
   ['image_input', '图像输入'],
   ['image_cache', '图像缓存'],
   ['image_output', '图像输出'],
@@ -113,15 +117,15 @@ export const PriceRow = memo(function PriceRow({
       {expanded && (
         <tr className="bg-muted/40">
           <td colSpan={6} className="text-left">
-            <div className="grid gap-3 text-left sm:grid-cols-3 xl:grid-cols-5">
+            <div className="grid gap-3 text-left sm:grid-cols-3 xl:grid-cols-3">
               {advanced.map(([field, label]) => (
                 <label className="text-xs" key={field}>
                   {label}
                   <Input
                     type="number"
                     className="mt-2"
-                    min="0"
-                    step="any"
+                    min={field === 'long_context_threshold' ? 1 : 0}
+                    step={field === 'long_context_threshold' ? 1 : 'any'}
                     value={row[field] ?? ''}
                     placeholder="默认"
                     onChange={(e) =>

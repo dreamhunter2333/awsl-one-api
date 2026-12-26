@@ -1,5 +1,6 @@
 type InputTokensDetails = {
     cached_tokens?: number;
+    cache_write_tokens?: number;
 }
 
 export type OpenAIResponsesUsage = {
@@ -29,28 +30,25 @@ export const normalizeUsage = (raw?: OpenAIResponsesUsage): Usage | null => {
     if (counts.every(value => value == null)) return null
     if (counts.some(value => value != null && (!Number.isSafeInteger(value) || value < 0))) return null
 
-    const cachedTokens =
-        raw.input_tokens_details?.cached_tokens ??
-        raw.prompt_tokens_details?.cached_tokens ??
-        0
+    const cachedTokens = raw.input_tokens_details?.cached_tokens ?? raw.prompt_tokens_details?.cached_tokens ?? 0
+    const writes = raw.input_tokens_details?.cache_write_tokens ?? raw.prompt_tokens_details?.cache_write_tokens ?? 0
     const rawInputTokens = raw.prompt_tokens ?? raw.input_tokens ?? 0
-    if (!Number.isSafeInteger(cachedTokens) || cachedTokens < 0 || cachedTokens > rawInputTokens) return null
-    const actualInputTokens = rawInputTokens - cachedTokens
+    if (!Number.isSafeInteger(cachedTokens) || cachedTokens < 0 || !Number.isSafeInteger(writes) || writes < 0 ||
+        cachedTokens + writes > rawInputTokens) return null
 
     const completionTokens = raw.completion_tokens ?? raw.output_tokens
-    const totalTokens = raw.total_tokens ?? (
-        (actualInputTokens ?? 0) + (cachedTokens ?? 0) + (completionTokens ?? 0)
-    )
+    const totalTokens = raw.total_tokens ?? (rawInputTokens + (completionTokens ?? 0))
 
     return {
-        prompt_tokens: actualInputTokens,
+        prompt_tokens: rawInputTokens - cachedTokens - writes,
         completion_tokens: completionTokens,
         total_tokens: totalTokens,
         cached_tokens: cachedTokens > 0 ? cachedTokens : undefined,
+        cache_write_tokens: writes > 0 ? writes : undefined,
     }
 }
 
-export const extractUsageFromResponse = (res?: OpenAIResponsesResponse): Usage | null => {
+export const extractUsageFromResponse = (res: OpenAIResponsesResponse | undefined, request: unknown): Usage | null => {
     if (!res) return null
 
     const usageData: OpenAIResponsesUsage = {
@@ -63,7 +61,11 @@ export const extractUsageFromResponse = (res?: OpenAIResponsesResponse): Usage |
         prompt_tokens_details: res.usage?.prompt_tokens_details ?? res.prompt_tokens_details,
     }
 
-    return normalizeUsage(usageData)
+    const usage = normalizeUsage(usageData)
+    if (!usage?.cache_write_tokens) return usage
+    const options = (request as { prompt_cache_options?: { ttl?: unknown } })?.prompt_cache_options
+    if (options?.ttl === "12h") usage.cache_write_12h_tokens = usage.cache_write_tokens
+    return usage
 }
 
 const estimateTokensFromText = (text: string): number => {

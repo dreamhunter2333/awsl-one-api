@@ -262,7 +262,7 @@ curl https://your-domain.com/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_TOKEN" \
   -d '{
-    "model": "gpt-4",
+    "model": "gpt-6-luna",
     "messages": [
       {
         "role": "user",
@@ -279,7 +279,7 @@ curl https://your-domain.com/v1/responses \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_TOKEN" \
   -d '{
-    "model": "gpt-5.1-codex-max",
+    "model": "gpt-6-luna",
     "input": "Hello, Responses API!"
   }'
 ```
@@ -323,10 +323,7 @@ curl https://your-domain.com/v1/responses \
   "type": "openai",
   "endpoint": "https://api.openai.com/v1/",
   "api_key": "sk-your-openai-api-key",
-  "deployment_mapper": {
-    "gpt-4": "gpt-4",
-    "gpt-3.5-turbo": "gpt-3.5-turbo"
-  }
+  "supported_models": ["gpt-6-luna", "gpt-6.1-terra"]
 }
 ```
 
@@ -336,13 +333,9 @@ curl https://your-domain.com/v1/responses \
 {
   "name": "My Azure OpenAI",
   "type": "azure-openai",
-  "endpoint": "https://your-resource.openai.azure.com/",
+  "endpoint": "https://your-resource.openai.azure.com/openai/v1",
   "api_key": "your-azure-api-key",
-  "api_version": "2024-02-15-preview",
-  "deployment_mapper": {
-    "gpt-4": "gpt-4-deployment-name",
-    "gpt-3.5-turbo": "gpt-35-turbo-deployment-name"
-  }
+  "supported_models": ["gpt-6-luna", "gpt-6.1-terra", "text-embedding-3-small"]
 }
 ```
 
@@ -369,9 +362,7 @@ curl https://your-domain.com/v1/responses \
   "type": "openai-responses",
   "endpoint": "https://api.openai.com/v1/",
   "api_key": "sk-your-openai-api-key",
-  "deployment_mapper": {
-    "gpt-5.1-codex-max": "gpt-5.1-codex-max"
-  }
+  "supported_models": ["gpt-6-luna", "gpt-6.1-terra"]
 }
 ```
 
@@ -383,9 +374,7 @@ curl https://your-domain.com/v1/responses \
   "type": "azure-openai-responses",
   "endpoint": "https://your-resource.openai.azure.com/",
   "api_key": "your-azure-api-key",
-  "deployment_mapper": {
-    "gpt-5.1-codex-max": "your-deployment-name"
-  }
+  "supported_models": ["gpt-6-luna", "gpt-6.1-terra"]
 }
 ```
 
@@ -398,6 +387,31 @@ curl https://your-domain.com/v1/responses \
 - `api_version`: API 版本（Azure OpenAI / Claude 可用；Azure Responses v1 请留空）
 - `priority` 与 `weight` 控制候选顺序。先尝试高优先级渠道，再按同级权重分流。默认分别为 `0` 与 `1`。
 - `deployment_mapper`: 模型名称映射关系（用于自定义模型名称映射）
+
+### 当前部署与定价
+
+以下部署名和公开模型名相同，无需设置 `deployment_mapper`。模型发现按令牌权限和价格过滤，同名模型只列一次。渠道示例中的 API 密钥应使用相应资源的密钥。
+
+| 区域 | 渠道类型 | 接口 | 模型 |
+| --- | --- | --- | --- |
+| Canada East | `azure-openai` | Chat Completions | `gpt-6-luna`、`gpt-6.1-terra` |
+| Canada East | `azure-openai` | Embeddings | `text-embedding-3-small` |
+| Sweden Central | `azure-openai-responses` | Responses | `gpt-6-luna`、`gpt-6.1-terra` |
+| Sweden Central | `azure-openai-image` | Images Generations | `gpt-image-2.6-flare`、`gpt-image-2.6-sunburst` |
+
+Chat、向量和图片渠道使用资源主机加 `/openai/v1`，不填 API 版本。语音和 Claude 接口保留，需自行配置相应渠道和价格。
+
+以下为 2026-12-26 核对的 [OpenAI 标准价](https://developers.openai.com/api/docs/pricing)，单位为美元 / 百万 Token，未加按次费用。实际价格由后台管理，部署代码不会重写价格表或历史流水。
+
+| 模型 | 输入 | 读缓存 | 写入 30 分钟 | 写入 12 小时 | 输出 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-6 Luna | 0.10 | 0.01 | 0.125 | 0.25 | 0.50 |
+| GPT-6.1 Terra | 1 | 0.05 | 1.25 | 2.50 | 5 |
+| GPT-Image-2.6 两款，文本 | 5 | 1.25 | — | — | — |
+| GPT-Image-2.6 两款，图片 | 8 | 2 | — | — | 30 |
+| [text-embedding-3-small](https://developers.openai.com/api/docs/models/text-embedding-3-small) | 0.02 | — | — | — | — |
+
+Luna 和 Terra 设置 `long_context_threshold=272000`、`long_input_multiplier=2`、`long_output_multiplier=1.5`。总输入含缓存读写，严格超过阈值才对整次请求应用倍率。普通输入不重复计入缓存读写。按上游报告的 `cache_write_tokens` 和 `cache_write` 计价，Responses 请求的 `prompt_cache_options.ttl` 为 `12h` 时使用 `cache_write_12h`。未配置倍率的模型仍按基础价格计费。
 
 ### Token 配置
 

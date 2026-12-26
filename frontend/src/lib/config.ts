@@ -26,6 +26,9 @@ export function parsePricingConfig(value: unknown): PricingConfig | null {
   for (const price of Object.values(config)) {
     if (!object(price) || !number(price.input) || !number(price.output))
       return null
+    const threshold = price.long_context_threshold
+    if (threshold !== undefined && (!Number.isSafeInteger(threshold) || Number(threshold) < 1))
+      return null
     if (
       Object.values(price).some(
         (value) =>
@@ -134,6 +137,6 @@ export function pricingFromRows(
   if (new Set(entries.map(([model]) => model)).size !== entries.length)
     throw new Error('模型名称重复，请合并重复行')
   const config = parsePricingConfig(Object.fromEntries(entries))
-  if (!config) throw new Error('价格必须为非负有限数字，且包含输入和输出倍率')
+  if (!config) throw new Error('价格必须为非负有限数字，且包含输入和输出单价')
   return config
 }

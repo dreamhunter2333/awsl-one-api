@@ -88,8 +88,8 @@ export function usePricing() {
 }
 
 export const fields = [
-  ['input', '输入倍率'],
-  ['output', '输出倍率'],
-  ['cache', '缓存倍率'],
+  ['input', '输入单价'],
+  ['output', '输出单价'],
+  ['cache', '缓存读取单价'],
   ['request', '按次配额'],
 ] as const
