@@ -4,6 +4,15 @@ import { readSse } from "./sse"
 import type { Context } from "hono"
 import { mediaType, drainResponse, isEventStream, forwardWithUsage } from "./transport"
 
+const responseFields = [
+    "id", "status", "store", "error", "usage", "input_tokens", "output_tokens", "total_tokens",
+    "prompt_tokens", "completion_tokens", "input_tokens_details", "prompt_tokens_details",
+]
+
+const hasReportedUsage = (response: OpenAIResponsesResponse) =>
+    response.usage != null || response.input_tokens != null || response.output_tokens != null ||
+    response.prompt_tokens != null || response.completion_tokens != null || response.total_tokens != null
+
 const handleStreamResponse = async (
     stream: ReadableStream<Uint8Array> | undefined,
     requestBody: unknown,
@@ -27,14 +36,15 @@ const handleStreamResponse = async (
             }
             if (event.type === "response.completed" || event.type === "response.incomplete") {
                 completed = true
-                canEstimate = event.type === "response.completed" && (event.response?.status ?? "completed") === "completed"
+                canEstimate = event.type === "response.completed" && event.response != null &&
+                    (event.response.status ?? "completed") === "completed" && !hasReportedUsage(event.response)
                 usage = extractUsageFromResponse(event.response, requestBody)
             }
             if (remember && event.response?.store !== false && typeof event.response?.id === "string" &&
                 ["response.created", "response.completed", "response.incomplete"].includes(event.type)) {
                 return remember(event.response.id)
             }
-        }, undefined, chunkObserved)
+        }, ["type", "delta", "error", { name: "response", fields: responseFields }], chunkObserved)
     } finally {
         if (!completed) tracker.fail()
         const result = usage ?? (!failed && canEstimate ? estimateUsageFromBodies(requestBody, undefined, output) : null)
@@ -50,10 +60,11 @@ const checkoutResponsesUsageData = async (
     remember?: (id: string) => Promise<void>,
 ): Promise<void> => {
     if (mediaType(response) !== "application/json") return drainResponse(response)
-    const body = await readObservedJson<OpenAIResponsesResponse & { id?: string; error?: unknown; status?: string; store?: boolean }>(response)
+    const body = await readObservedJson<OpenAIResponsesResponse & { id?: string; error?: unknown; status?: string; store?: boolean }>(
+        response, responseFields, true)
     if (body.error || body.status === "failed") { tracker.fail(); return }
     const actual = extractUsageFromResponse(body, requestBody)
-    const usage = actual ?? (body.status === "completed" ? estimateUsageFromBodies(requestBody, body) : null)
+    const usage = actual ?? (body.status === "completed" && !hasReportedUsage(body) ? estimateUsageFromBodies(requestBody, body) : null)
     if (usage) await tracker.save(usage, actual == null)
     else tracker.fail()
     if (remember && body.store !== false && typeof body.id === "string" && (body.status === "completed" || body.status === "incomplete" || !body.status)) {

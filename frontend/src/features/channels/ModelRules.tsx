@@ -17,6 +17,32 @@ export function ModelRules({
       <p className="text-xs text-muted-foreground">
         支持精确名称与 * 通配符。部署名不同时，添加请求模型到上游模型的映射。
       </p>
+      {(draft.type === 'openai' || draft.type === 'azure-openai') && (
+        <>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={draft.embeddingModels !== undefined}
+              onChange={(e) =>
+                patch({ embeddingModels: e.target.checked ? '' : undefined })
+              }
+            />
+            区分对话和向量模型
+          </label>
+          {draft.embeddingModels !== undefined && (
+            <label className="block text-xs text-muted-foreground">
+              向量模型仅用于嵌入接口，其余模型仅用于对话。多个名称用英文逗号分隔。
+              <Input
+                aria-label="向量模型"
+                className="mt-2"
+                value={draft.embeddingModels}
+                placeholder="text-embedding-*"
+                onChange={(e) => patch({ embeddingModels: e.target.value })}
+              />
+            </label>
+          )}
+        </>
+      )}
       {models.map((model, i) => (
         <div className="flex gap-2" key={i}>
           <Input

@@ -335,7 +335,8 @@ curl https://your-domain.com/v1/responses \
   "type": "azure-openai",
   "endpoint": "https://your-resource.openai.azure.com/openai/v1",
   "api_key": "your-azure-api-key",
-  "supported_models": ["gpt-6-luna", "gpt-6.1-terra", "text-embedding-3-small"]
+  "supported_models": ["gpt-6-luna", "gpt-6.1-terra", "text-embedding-3-small"],
+  "embedding_models": ["text-embedding-3-small"]
 }
 ```
 
@@ -387,6 +388,7 @@ curl https://your-domain.com/v1/responses \
 - `api_version`: API 版本（Azure OpenAI / Claude 可用；Azure Responses v1 请留空）
 - `priority` 与 `weight` 控制候选顺序。先尝试高优先级渠道，再按同级权重分流。默认分别为 `0` 与 `1`。
 - `deployment_mapper`: 模型名称映射关系（用于自定义模型名称映射）
+- OpenAI 和 Azure OpenAI 混合渠道可勾选「区分对话和向量模型」。`embedding_models` 按公开模型名匹配，支持 `*`。匹配项仅用于向量，其余仅用于对话。空数组表示仅对话，省略则保留两个接口均可用的兼容行为。此设置不会扩大支持模型或令牌的授权范围。
 
 ### 当前部署与定价
 
@@ -460,7 +462,7 @@ Luna 和 Terra 设置 `long_context_threshold=272000`、`long_input_multiplier=2
 - 计价先查渠道配置，再查全局配置。每层先匹配精确的对外模型名、再匹配精确的部署名，最后按同一顺序查通配符。没有可用价格时返回 503。免费模型需显式配置零价格。
 - `cache` 用于缓存读取。Claude 可分别配置 `cache_write` 和 `cache_write_1h`。图片可分别配置 `image_input`、`image_cache` 和 `image_output`。可选费率缺省时回退到对应的基础费率。上游未细分缓存的图片输入时，只有能确认归类的用量使用专用费率。`request` 是每次成功的固定费用，1,000,000 内部单位对应 $1。
 - Responses 支持使用同一令牌、通过本代理创建的 `previous_response_id`，续请求固定到原渠道和上游账号，绑定保留 30 天。设置 `store: false` 不会建立新的绑定。`background` 仅接受 `false` 或 `null`，`conversation` 仅接受 `null`，均可省略。无效的续请求引用或 Responses 专用选项返回 400 和 JSON 格式的 `invalid_request_error`。
-- 优先使用上游 usage；Responses 成功完成但缺失 usage 时、完整语音响应未提供 usage 时沿用估算。图片和语音 SSE 读取原生完成事件的 usage；截断、取消和错误流不估算，也不收成功请求固定费，但已收到的真实 usage 仍在转发结束后结算。其他缺失用量的成功响应只收取已配置的固定请求费并记录告警。HTTP 错误不计费。
+- 优先使用上游 usage；Responses 成功完成且未报告 usage 时（矛盾的缓存明细不会触发估算）、完整语音响应未提供 usage 时沿用估算。图片和语音 SSE 读取原生完成事件的 usage；截断、取消和错误流不估算，也不收成功请求固定费，但已收到的真实 usage 仍在转发结束后结算。其他缺失用量的成功响应只收取已配置的固定请求费并记录告警。HTTP 错误不计费。
 - 上游返回 429、500、502、503、504 时，最多尝试三个原生协议匹配的渠道。普通 4xx、网络结果不确定及已开始交付的流不会重放。响应头等待上限 60 秒，每次上游尝试总时限 10 分钟，客户端取消会传递给上游。
 - 已有配置需同步模板的 Cron 和 `enable_request_signal`，分别用于重放账单和接收客户端断开信号；见 [Cloudflare Request.signal 说明](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-requestsignal-for-incoming-requests)。网关拦截上游重定向并返回 502，避免将密钥转发到跳转地址。
 - OpenAI/Claude 的 endpoint 可填写主机或包含路径前缀的 `/v1/` 地址；以 `#` 结尾时按完整 URL 使用。Azure 传统 API 支持资源主机或 `/openai/` 前缀，填写 `/openai/v1/` 时使用 v1 路径；Azure Responses 推荐填写资源主机，已有的 `/openai/responses` 和 `/openai/v1/responses` 路径也会归一到 v1。配置的查询参数会保留，路径以 `#` 结尾时按原地址转发。

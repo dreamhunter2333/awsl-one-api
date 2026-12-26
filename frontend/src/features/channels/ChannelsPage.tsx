@@ -80,7 +80,7 @@ export default function ChannelsPage() {
             <div className="flex flex-wrap gap-1.5">
               {row.modelPreview.map((model) => (
                 <Link
-                  to={channelTest(row.type!, [model])}
+                  to={channelTest(row.type!, [model], row.embeddingPreview)}
                   aria-label={'在测试台打开 ' + model}
                   key={model}
                   className="rounded bg-muted px-2 py-1 text-xs truncate font-mono hover:text-primary"
@@ -118,7 +118,7 @@ export default function ChannelsPage() {
             asChild
           >
             <Link
-              to={channelTest(row.type, row.modelPreview)}
+              to={channelTest(row.type, row.modelPreview, row.embeddingPreview)}
               aria-label={'测试 ' + row.name}
             >
               <Play />

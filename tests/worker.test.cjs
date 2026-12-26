@@ -270,6 +270,30 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
     assert.equal((await proxy(type, '/v1/messages')).status, 400);
   });
 
+  await t.test('mixed Azure channels reject wrong endpoints before fetch and isolate other token scopes', async () => {
+    const type = 'azure-openai';
+    await reset(type);
+    await admin('channel/' + type, {
+      ...config(type), supported_models: ['public-model', 'vector'], embedding_models: ['vector'],
+      model_pricing: { vector: { input: 0.02, output: 0 } },
+    });
+    try {
+      const before = received.length;
+      assert.equal((await proxy(type, '/v1/chat/completions', { model: 'vector' })).status, 400);
+      assert.equal((await proxy(type, '/v1/embeddings')).status, 400);
+      assert.equal((await proxy('openai', '/v1/embeddings', { model: 'vector' })).status, 400);
+      assert.equal(received.length, before);
+      behavior = (_req, res) => res.end(JSON.stringify({ usage: { prompt_tokens: 10 } }));
+      const response = await proxy(type, '/v1/embeddings', { model: 'vector' });
+      assert.equal(response.status, 200);
+      await response.text();
+      assert.match(received.at(-1).url, /deployments\/vector\/embeddings/);
+      await waitUsage(type, 0.2);
+    } finally {
+      await admin('channel/' + type, config(type));
+    }
+  });
+
   for (const [type, route] of routes.slice(0, 5)) await t.test(`${type} byte-preserving SSE and billing only after stream closes`, async () => {
     await reset(type);
     let finish;

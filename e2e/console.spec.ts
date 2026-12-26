@@ -166,6 +166,8 @@ test('频道和令牌创建、编辑、删除闭环', async ({
   await page.getByLabel('API 密钥', { exact: true }).fill('test-key')
   await page.getByRole('button', { name: '添加支持模型', exact: true }).click()
   await page.getByLabel('支持模型', { exact: true }).fill('test-model')
+  await page.getByLabel('区分对话和向量模型').check()
+  await page.getByLabel('向量模型', { exact: true }).fill('test-*')
   await page.getByRole('button', { name: '保存频道' }).click()
   await page
     .getByRole('button', {
@@ -173,6 +175,7 @@ test('频道和令牌创建、编辑、删除闭环', async ({
       exact: true,
     })
     .click()
+  await expect(page.getByLabel('向量模型', { exact: true })).toHaveValue('test-*')
   await page
     .getByLabel('频道名称', { exact: true })
     .fill(`E2E 已编辑 ${testInfo.project.name}`)
@@ -180,6 +183,9 @@ test('频道和令牌创建、编辑、删除闭环', async ({
   await expect(
     page.getByText(`E2E 已编辑 ${testInfo.project.name}`, { exact: true }),
   ).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: `测试 E2E 已编辑 ${testInfo.project.name}`, exact: true }),
+  ).toHaveAttribute('href', '/api-test?endpoint=%2Fv1%2Fembeddings&model=test-model')
   await navigate(page, '令牌管理', isMobile)
   await page.getByRole('button', { name: '添加令牌', exact: true }).click()
   await page

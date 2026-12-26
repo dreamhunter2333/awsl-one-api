@@ -40,6 +40,7 @@ export const normalizeUsage = (raw?: OpenAIResponsesUsage, requested12h = false)
     const rawInputTokens = raw.prompt_tokens ?? raw.input_tokens ?? 0
     if ([cachedTokens, writes, short, extended].some(value => value != null && (!Number.isSafeInteger(value) || value < 0))) return null
     if (cachedTokens + writes > rawInputTokens || (short ?? 0) + (extended ?? 0) > writes) return null
+    if (short != null && extended != null && short + extended !== writes) return null
     const writes12h = extended ?? (short != null ? writes - short : requested12h ? writes : 0)
 
     const completionTokens = raw.completion_tokens ?? raw.output_tokens

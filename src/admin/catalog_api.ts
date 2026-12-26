@@ -3,7 +3,8 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { adminOperation, adminResponses, validationError, textError } from "../model";
 import { channelConfigSchema, tokenDataSchema } from "../schemas";
-import { getJsonObjectValue } from "../utils";
+import { getJsonObjectValue, matchWildcard } from "../utils";
+import { isEmbeddingModel } from "../providers/shared/channel-resolver";
 import { channel, token, channelSearch, tokenSearch, type ChannelSummary, type TokenSummary } from "../catalog";
 
 function searchSchema<T extends z.ZodType>(title: string, input: T, item: z.ZodType) {
@@ -82,12 +83,17 @@ export class ChannelSearchEndpoint extends SearchEndpoint {
         const items = rows.map(({ key, value, amounts, records }): ChannelSummary => {
             const daily = amounts ? JSON.parse(amounts) : {};
             const config = channelConfigSchema.safeParse(getJsonObjectValue(value)).data;
-            const models = config ? [...new Set([...config.supported_models, ...Object.keys(config.deployment_mapper)])] : [];
+            const models = new Set(config?.supported_models);
+            for (const name of Object.keys(config?.deployment_mapper ?? {})) {
+                if (!config?.supported_models.length || matchWildcard(config.supported_models, name)) models.add(name);
+            }
+            const modelPreview = [...models].slice(0, 3);
             return {
                 id: key, displayKey: key, name: config?.name ?? null,
                 endpoint: config?.endpoint ?? null, type: config?.type ?? null,
                 week: days.map(day => daily[day] ?? 0), records: records ?? 0,
-                models: models.length, modelPreview: models.slice(0, 3),
+                models: models.size, modelPreview,
+                embeddingPreview: config?.embedding_models ? modelPreview.filter(model => isEmbeddingModel(config, model)) : undefined,
                 priority: config?.priority ?? 0, weight: config?.weight ?? 1,
             };
         });

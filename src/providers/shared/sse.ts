@@ -1,11 +1,11 @@
-import { JsonFields } from "./json-observer";
+import { JsonFields, type JsonField } from "./json-observer";
 
 const MAX_EVENT_SIZE = 4 * 1024 * 1024;
 
 export const readSse = async (
     stream: ReadableStream<Uint8Array> | undefined,
     onEvent: (event: Record<string, any>) => void | Promise<void>,
-    fields?: readonly string[],
+    fields?: readonly JsonField[],
     onChunkObserved?: () => void,
 ): Promise<boolean> => {
     if (!stream) throw new Error("Missing upstream stream");
@@ -14,7 +14,6 @@ export const readSse = async (
     let label = "";
     let value = "";
     let projection = fields ? new JsonFields(fields) : undefined;
-    let oversized = false;
     let line: "prefix" | "data" | "event" | "ignore" = "prefix";
     let prefix = "";
     let eventName = "";
@@ -23,16 +22,13 @@ export const readSse = async (
     let done = false;
 
     const append = (fragment: string) => {
-        if (projection) {
-            projection.write(fragment);
-        } else if (!oversized) {
-            if (value.length + fragment.length > MAX_EVENT_SIZE) {
-                value = "";
-                oversized = true;
-            } else {
-                value += fragment;
-            }
+        if (!projection && value.length + fragment.length > MAX_EVENT_SIZE) {
+            projection = new JsonFields(["type", "error", "usage", { name: "message", fields: ["usage"] }]);
+            projection.write(value);
+            value = "";
         }
+        if (projection) projection.write(fragment);
+        else value += fragment;
     };
 
     const consume = (fragment: string) => {
@@ -66,7 +62,7 @@ export const readSse = async (
         if (line === "event") label = eventName;
         if (line === "prefix" && !prefix) {
             let event: Record<string, any> | null = projection?.finish() ?? null;
-            if (!projection && !oversized && value.trim()) {
+            if (!projection && value.trim()) {
                 if (value.trim() === "[DONE]") {
                     done = true;
                 } else {
@@ -85,7 +81,6 @@ export const readSse = async (
             }
             label = "";
             value = "";
-            oversized = false;
             projection = fields ? new JsonFields(fields) : undefined;
         }
         line = "prefix";

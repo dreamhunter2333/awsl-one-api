@@ -37,6 +37,9 @@ export const channelConfigSchema = z.object({
     priority: z.number().int().min(-1000).max(1000).optional(),
     weight: z.number().int().min(1).max(1000).optional(),
     supported_models: z.array(nonBlank).optional().default([]),
+    embedding_models: z.array(nonBlank).optional().describe(
+        "OpenAI and Azure OpenAI only. When set, matching public models are embeddings-only and the rest are chat-only. Does not grant access to additional models. Omit to allow both endpoints."
+    ),
     deployment_mapper: z.record(z.string(), nonBlank).optional().default({}),
     model_pricing: pricingSchema.optional(),
 }).refine(config => config.supported_models.length > 0 || Object.keys(config.deployment_mapper).length > 0,

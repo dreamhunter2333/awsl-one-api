@@ -16,12 +16,15 @@ const normalizeClaudeUsage = (raw: ClaudeUsage | undefined): Usage | null => {
     const oneHour = raw.cache_creation?.ephemeral_1h_input_tokens;
     const counts = [raw.input_tokens, raw.output_tokens, raw.cache_creation_input_tokens, raw.cache_read_input_tokens, fiveMinutes, oneHour];
     if (counts.every(value => value == null) || counts.some(value => value != null && (!Number.isSafeInteger(value) || value < 0))) return null;
+    const writes = raw.cache_creation_input_tokens ?? ((fiveMinutes ?? 0) + (oneHour ?? 0));
+    if ((fiveMinutes ?? 0) + (oneHour ?? 0) > writes) return null;
+    if (fiveMinutes != null && oneHour != null && fiveMinutes + oneHour !== writes) return null;
     return {
         prompt_tokens: raw.input_tokens ?? 0,
         completion_tokens: raw.output_tokens ?? 0,
         cached_tokens: raw.cache_read_input_tokens ?? 0,
-        cache_write_tokens: raw.cache_creation_input_tokens ?? ((fiveMinutes ?? 0) + (oneHour ?? 0)),
-        cache_write_1h_tokens: oneHour ?? 0,
+        cache_write_tokens: writes,
+        cache_write_1h_tokens: oneHour ?? (fiveMinutes == null ? 0 : writes - fiveMinutes),
     };
 };
 

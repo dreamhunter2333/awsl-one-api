@@ -11,6 +11,7 @@ export const tokenSearch = search.extend({ scope: z.enum(["all", "restricted"]).
 const summary = z.object({ id: z.string(), name: z.string().nullable(), displayKey: z.string() });
 export const channel = summary.extend({
     type: z.string().nullable(), endpoint: z.string().nullable(), models: z.number(), modelPreview: z.array(z.string()),
+    embeddingPreview: z.array(z.string()).optional(),
     week: z.array(z.number()), records: z.number(),
     priority: z.number(), weight: z.number(),
 });

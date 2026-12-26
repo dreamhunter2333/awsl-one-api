@@ -55,6 +55,8 @@ export function parseChannelConfig(value: unknown): ChannelConfig | null {
     !strings(config.supported_models)
   )
     return null
+  if (config.embedding_models !== undefined && !strings(config.embedding_models))
+    return null
   if (
     config.deployment_mapper !== undefined &&
     (!object(config.deployment_mapper) ||

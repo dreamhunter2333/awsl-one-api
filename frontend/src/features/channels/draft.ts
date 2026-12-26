@@ -1,7 +1,7 @@
 import type { ChannelConfig } from '@/types'
 
 export function channelDraft(config: ChannelConfig | null) {
-  const { deployment_mapper, ...fields } =
+  const { deployment_mapper, embedding_models, ...fields }: ChannelConfig =
     config ??
     ({
       name: '',
@@ -13,6 +13,7 @@ export function channelDraft(config: ChannelConfig | null) {
     } satisfies ChannelConfig)
   return {
     ...fields,
+    embeddingModels: embedding_models?.join(', '),
     mappings: Object.entries(deployment_mapper).map(
       ([request, deployment]) => ({ request, deployment }),
     ),
@@ -24,7 +25,7 @@ export function channelConfig(
   draft: ChannelDraft,
   submit: boolean,
 ): ChannelConfig {
-  const { mappings, ...config } = draft
+  const { mappings, embeddingModels, ...config } = draft
   const entries = mappings
     .map((row) => [row.request.trim(), row.deployment.trim()])
     .filter(([from, to]) => from || to)
@@ -42,6 +43,10 @@ export function channelConfig(
     ...config,
     api_version: config.api_version || undefined,
     supported_models,
+    embedding_models:
+      config.type === 'openai' || config.type === 'azure-openai'
+        ? embeddingModels?.split(',').map((model) => model.trim()).filter(Boolean)
+        : undefined,
     deployment_mapper,
   }
 }

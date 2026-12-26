@@ -55,10 +55,15 @@ const normalizeImageUsage = (raw?: ImageUsage): Usage | null => {
     if (!normalized) return null
 
     const imageInput = inputDetails?.image_tokens ?? 0
-    const imageCached = cacheDetails?.cached_image_tokens ?? Math.max(0, cached - ((rawInputTokens ?? 0) - imageInput))
-    const imageUncached = imageInput - (cacheDetails?.cached_image_tokens ?? Math.min(cached, imageInput))
-    const imageOutput = raw.output_tokens_details?.image_tokens ?? (raw.output_tokens_details ? 0 : outputTokens ?? 0)
-    if (imageInput > (rawInputTokens ?? 0) || cached > (rawInputTokens ?? 0) || imageCached > cached ||
+    const cachedText = cacheDetails?.cached_text_tokens
+    const knownImageCache = cacheDetails?.cached_image_tokens ?? (cachedText == null ? undefined : cached - cachedText)
+    if (inputDetailsTokens > (rawInputTokens ?? 0) || outputDetailsTokens > (outputTokens ?? 0)) return null
+    if (cachedText != null && knownImageCache !== undefined && cachedText + knownImageCache !== cached) return null
+    // Without a breakdown, use image rates only for tokens that must belong to that modality.
+    const imageCached = knownImageCache ?? Math.max(0, cached - ((rawInputTokens ?? 0) - imageInput))
+    const imageUncached = imageInput - (knownImageCache ?? Math.min(cached, imageInput))
+    const imageOutput = raw.output_tokens_details?.image_tokens ?? ((outputTokens ?? 0) - (raw.output_tokens_details?.text_tokens ?? 0))
+    if (imageCached < 0 || imageCached > cached ||
         imageUncached < 0 || imageUncached > (normalized.prompt_tokens ?? 0) || imageOutput > (outputTokens ?? 0)) return null
     return {
         ...normalized,

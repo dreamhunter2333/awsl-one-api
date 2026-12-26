@@ -7,6 +7,12 @@ import { parsePricing, resolvePricing } from "../../billing";
 
 export type Candidate = { key: string; config: ChannelConfig; deployment: string };
 
+export function isEmbeddingModel(config: ChannelConfig, model: string): boolean | undefined {
+    const patterns = config.embedding_models;
+    if (!patterns || (config.type !== "openai" && config.type !== "azure-openai")) return undefined;
+    return patterns.includes(model) || !!matchWildcard(patterns, model);
+}
+
 export const parseChannel = (row: Pick<ChannelConfigRow, "value">): ChannelConfig | null => {
     const parsed = channelConfigSchema.safeParse(getJsonObjectValue(row.value));
     return parsed.success ? parsed.data : null;
@@ -86,6 +92,8 @@ export const resolveChannel = async (c: Context<HonoCustomType>, types: readonly
         if (supported.length && !supported.includes(model) && !matchWildcard(supported, model)) continue;
         const mapped = matchRecord(config.deployment_mapper, model);
         if (!supported.length && !mapped) continue;
+        const embedding = isEmbeddingModel(config, model);
+        if (embedding !== undefined && embedding !== (c.req.path === "/v1/embeddings")) continue;
         candidates.push({ key: row.key, config, deployment: mapped ?? model });
     }
     if (!candidates.length) {

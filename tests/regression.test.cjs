@@ -1036,3 +1036,100 @@ test('reported cache lifetimes take precedence over the requested TTL without do
     assert.equal(usage(env) - before, 15 + short * 1.25 + extended * 2.5);
   }
 });
+
+test('public model routing separates mixed Azure endpoints, aliases and similarly named Responses models', async t => {
+  const env = await fixture(t, [
+    config('azure-openai', {
+      endpoint: 'https://ca.invalid/openai/v1', supported_models: ['chat', 'vec-*'],
+      deployment_mapper: { chat: 'text-deploy', 'vec-small': 'vector-deploy', hidden: 'text-deploy' },
+      embedding_models: ['vec-*', 'hidden'],
+    }),
+    config('azure-openai-responses', { endpoint: 'https://se.invalid', supported_models: ['chat'] }),
+  ], { 'text-deploy': price, 'vector-deploy': price, chat: price });
+  const calls = [];
+  global.fetch = async req => {
+    calls.push([req.url, (await req.json()).model]);
+    return chatResponse();
+  };
+  assert.deepEqual(JSON.parse((await request(env, '/v1/models', undefined, auth)).text).data.map(x => x.id), ['chat', 'vec-small']);
+  const catalog = await request(env, '/api/admin/channels/search', { type: 'azure-openai' }, admin);
+  const [entry] = JSON.parse(catalog.text).data.items;
+  assert.deepEqual(entry.modelPreview, ['chat', 'vec-*', 'vec-small']);
+  assert.deepEqual(entry.embeddingPreview, ['vec-*', 'vec-small']);
+  for (const [route, model] of [['chat/completions', 'vec-small'], ['embeddings', 'chat'], ['embeddings', 'hidden'], ['responses', 'vec-small']]) {
+    assert.equal((await proxy(env, { model }, '/v1/' + route)).status, 400);
+  }
+  assert.deepEqual(calls, []);
+  for (const [route, model] of [['chat/completions', 'chat'], ['embeddings', 'vec-small'], ['responses', 'chat']]) {
+    assert.equal((await proxy(env, { model }, '/v1/' + route)).status, 200);
+  }
+  assert.deepEqual(calls, [
+    ['https://ca.invalid/openai/v1/chat/completions', 'text-deploy'],
+    ['https://ca.invalid/openai/v1/embeddings', 'vector-deploy'],
+    ['https://se.invalid/openai/v1/responses', 'chat'],
+  ]);
+});
+
+test('malformed Responses cache usage does not trigger fallback estimates or request fees', async t => {
+  const env = await fixture(t, [config('openai-responses')], { 'test-model': { ...price, request: 7 } });
+  for (const details of [
+    { cached_tokens: 11 }, { cached_tokens: 6, cache_write_tokens: 5 },
+    { cache_write_tokens: 9, cache_write_tokens_details: { ttl_30m_tokens: 3, ttl_12h_tokens: 2 } },
+  ]) {
+    const body = { status: 'completed', usage: { input_tokens: 10, input_tokens_details: details, output_tokens: 5 } };
+    for (const stream of [false, true]) {
+      global.fetch = async () => stream ? new Response(sse([{ type: 'response.completed', response: body }]),
+        { headers: { 'content-type': 'text/event-stream' } }) : Response.json(body);
+      assert.equal((await proxy(env, { model: 'test-model', stream }, '/v1/responses')).status, 200);
+    }
+  }
+  assert.equal(usage(env), 0);
+  assert.equal(env.sqlite.prepare('SELECT sum(estimated) AS total FROM billing_event').get().total, 0);
+});
+
+test('large JSON and fragmented SSE retain trailing long-context usage and response affinity', async t => {
+  const rates = { input: 1, output: 5, cache: 0.05, cache_write: 1.25, cache_write_12h: 2.5,
+    long_context_threshold: 272000, long_input_multiplier: 2, long_output_multiplier: 1.5 };
+  const env = await fixture(t, [config('openai-responses'), config()], { 'test-model': rates });
+  await request(env, '/api/admin/token/test-token', { name: 'test', channel_keys: [], total_quota: 5000000 }, admin);
+  const output = ['x'.repeat(9 * 1024 * 1024) + '"}', { nested: { usage: { input_tokens: 1 } } }];
+  const counts = { input_tokens: 272001, output_tokens: 6, input_tokens_details: {
+    cached_tokens: 1000, cache_write_tokens: 400, cache_write_tokens_details: { ttl_30m_tokens: 120, ttl_12h_tokens: 280 },
+  } };
+  for (const mode of ['json', 'sse', 'chat']) {
+    const body = { id: mode, output, status: 'completed', usage: counts };
+    const stream = mode !== 'json';
+    const payload = stream ? sse([mode === 'chat' ? body : { type: 'response.completed', response: body }]) : JSON.stringify(body);
+    const chunks = Buffer.from(payload);
+    let offset = 0;
+    global.fetch = async () => new Response(new ReadableStream({
+      pull(controller) {
+        if (offset >= chunks.length) return controller.close();
+        const length = offset < 80 || offset > chunks.length - 65536 ? 3 : 65536;
+        controller.enqueue(chunks.subarray(offset, offset + length));
+        offset += length;
+      },
+    }), { headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' } });
+    const before = usage(env);
+    const result = await proxy(env, { model: 'test-model', stream }, mode === 'chat' ? '/v1/chat/completions' : '/v1/responses');
+    assert.equal(result.text === payload, true);
+    assert.equal(usage(env) - before, 2 * (270601 + 50 + 150 + 700) + 45);
+  }
+  assert.equal(env.sqlite.prepare('SELECT count(*) AS n FROM response_route').get().n, 2);
+});
+
+test('partial modality breakdowns correctly separate image, text and Claude cache usage', async t => {
+  const env = await fixture(t, [config('openai-image'), config('claude')], {
+    'test-model': { input: 1, output: 2, cache: 0.5, image_input: 4, image_cache: 2, image_output: 10, cache_write: 3, cache_write_1h: 5 },
+  });
+  global.fetch = async () => Response.json({ usage: {
+    input_tokens: 10, input_tokens_details: { text_tokens: 3, image_tokens: 7, cached_tokens: 3, cached_tokens_details: { cached_text_tokens: 1 } },
+    output_tokens: 4, output_tokens_details: { text_tokens: 1 },
+  } });
+  await proxy(env, undefined, '/v1/images/generations');
+  assert.equal(usage(env), 2 + 5 * 4 + 0.5 + 2 * 2 + 2 + 3 * 10);
+  const before = usage(env);
+  global.fetch = async () => Response.json({ usage: { cache_creation_input_tokens: 5, cache_creation: { ephemeral_5m_input_tokens: 3 } } });
+  await proxy(env, undefined, '/v1/messages');
+  assert.equal(usage(env) - before, 3 * 3 + 2 * 5);
+});

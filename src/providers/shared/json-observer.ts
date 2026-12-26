@@ -1,4 +1,5 @@
 const MAX_FIELD_SIZE = 256 * 1024;
+export type JsonField = string | { name: string; fields: readonly string[] };
 
 export class JsonFields {
     private state: "start" | "key" | "colon" | "value" | "end" = "start";
@@ -12,7 +13,9 @@ export class JsonFields {
     private result: Record<string, unknown> = Object.create(null);
     private invalid = false;
 
-    constructor(private readonly fields: readonly string[]) {}
+    private child?: JsonFields;
+
+    constructor(private readonly fields: readonly JsonField[]) {}
 
     write(chunk: string) {
         if (this.invalid) return;
@@ -61,10 +64,15 @@ export class JsonFields {
             } else if (this.state === "colon" && char === ":") {
                 this.state = "value";
                 this.field = "";
-                this.capture = this.fields.includes(this.key);
+                const selected = this.fields.find(field => (typeof field === "string" ? field : field.name) === this.key);
+                this.capture = selected !== undefined;
+                if (typeof selected === "object") this.child = new JsonFields(selected.fields);
             } else if (this.state === "value") {
                 if (!this.nested.length && (char === "," || char === "}")) {
-                    if (this.capture) {
+                    if (this.child) {
+                        this.result[this.key] = this.child.finish();
+                        this.child = undefined;
+                    } else if (this.capture) {
                         try {
                             this.result[this.key] = JSON.parse(this.field);
                         } catch {
@@ -95,6 +103,7 @@ export class JsonFields {
 
     private append(text: string) {
         if (!this.capture) return;
+        if (this.child) return this.child.write(text);
         if (this.field.length + text.length > MAX_FIELD_SIZE) {
             if (this.state === "key") this.invalid = true;
             this.capture = false;
@@ -105,22 +114,23 @@ export class JsonFields {
     }
 }
 
-export const readObservedJson = async <T>(response: Response, fields?: readonly string[]): Promise<T> => {
+export const readObservedJson = async <T>(response: Response, fields: readonly string[], keepBody = false): Promise<T> => {
     const reader = response.body?.getReader();
     if (!reader) throw new Error("Missing upstream JSON body");
     const decoder = new TextDecoder();
-    const projection = fields ? new JsonFields(fields) : undefined;
+    let projection = keepBody ? undefined : new JsonFields(fields);
     let text = "";
     try {
         while (true) {
             const chunk = await reader.read();
             const decoded = chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
-            if (projection) {
-                projection.write(decoded);
-            } else {
-                if (text.length + decoded.length > 8 * 1024 * 1024) throw new Error("Upstream JSON observation limit exceeded");
-                text += decoded;
+            if (!projection && text.length + decoded.length > 8 * 1024 * 1024) {
+                projection = new JsonFields(fields);
+                projection.write(text);
+                text = "";
             }
+            if (projection) projection.write(decoded);
+            else text += decoded;
             if (chunk.done) break;
         }
         if (!projection) return JSON.parse(text);

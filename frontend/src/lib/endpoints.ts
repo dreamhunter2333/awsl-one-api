@@ -87,7 +87,8 @@ export function testPath(path: Endpoint) {
   return '/api-test?endpoint=' + encodeURIComponent(path)
 }
 
-export function channelTest(type: string, models: string[]) {
+export function channelTest(type: string, models: string[], embeddings?: string[]) {
+  const model = models.find((m) => !m.includes('*'))
   const path =
     type === 'claude'
       ? '/v1/messages'
@@ -97,7 +98,8 @@ export function channelTest(type: string, models: string[]) {
           ? '/v1/images/generations'
           : type.endsWith('-audio')
             ? '/v1/audio/speech'
-            : '/v1/chat/completions'
-  const model = models.find((m) => !m.includes('*'))
+            : embeddings?.includes(model ?? models[0])
+              ? '/v1/embeddings'
+              : '/v1/chat/completions'
   return testPath(path) + (model ? '&model=' + encodeURIComponent(model) : '')
 }
