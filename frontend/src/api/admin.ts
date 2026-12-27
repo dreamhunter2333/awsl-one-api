@@ -1,4 +1,4 @@
-import type { UsageReport, UsageLogs } from '../../../src/usage'
+import type { UsageReport, UsageLogs, UsageTrends, UsageOptions } from '../../../src/usage'
 import type {
   ChannelSearch,
   TokenSearch,
@@ -81,6 +81,10 @@ export const admin = {
     request('tokens/' + encodeURIComponent(id) + '/reset', 'POST'),
   report: (days: string, signal: AbortSignal) =>
     read<UsageReport>('usage?days=' + encodeURIComponent(days), signal),
+  usageOptions: (days: string, signal: AbortSignal) =>
+    read<UsageOptions>('usage/options?days=' + encodeURIComponent(days), signal),
+  trends: (filters: string, signal: AbortSignal) =>
+    read<UsageTrends>('usage/trends?' + filters, signal),
   logs: (filters: string, signal: AbortSignal) =>
     read<UsageLogs>('usage/events?' + filters, signal),
   dashboard: (signal: AbortSignal) => read<DashboardData>('dashboard', signal),

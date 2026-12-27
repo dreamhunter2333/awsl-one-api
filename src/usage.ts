@@ -28,3 +28,21 @@ export const logs = z.object({
 
 export type UsageReport = z.infer<typeof report>;
 export type UsageLogs = z.infer<typeof logs>;
+
+const trendValues = z.object({
+    count: z.number(), cost: z.number(), tokens: z.number(),
+    duration_ms: z.number().nullable(), first_token_ms: z.number().nullable(),
+    tokens_per_second: z.number().nullable(), cache_hit_percent: z.number().nullable(),
+    routing_ms: z.number().nullable(), headers_ms: z.number().nullable(),
+});
+export const trends = z.object({
+    summary: trendValues,
+    series: z.array(trendValues.extend({ label: z.string() })),
+});
+export const options = z.object({
+    tokens: z.array(z.object({ id: z.string(), name: z.string().nullable() })),
+    channels: z.array(z.string()),
+    models: z.array(z.string()),
+});
+export type UsageTrends = z.infer<typeof trends>;
+export type UsageOptions = z.infer<typeof options>;

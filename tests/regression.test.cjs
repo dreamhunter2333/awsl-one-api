@@ -1265,3 +1265,85 @@ test('cancelling during a Responses binding preserves reported usage later in th
   assert.equal(items[0].cost, 14);
   assert.equal(items[0].metrics.failed, true);
 });
+
+test('UTC hour filters include SQLite and ISO timestamps at the same boundaries', async t => {
+  const env = await fixture(t);
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-01T00:30:00Z'));
+  const insert = env.sqlite.prepare("INSERT INTO billing_event VALUES (?, 'id', 'ch', ?, 1, NULL, 0, ?, NULL)");
+  for (const separator of [' ', 'T']) {
+    insert.run('old' + separator, 'outside', '2026-10-31' + separator + '00:59:59');
+    insert.run('first' + separator, 'first', '2026-10-31' + separator + '01:00:00');
+    insert.run('last' + separator, 'last', '2026-11-01' + separator + '00:10:00');
+    insert.run('next' + separator, 'outside', '2026-11-01' + separator + '01:00:00');
+  }
+  const read = async (path, query = '') => {
+    const response = await request(env, '/api/admin/usage' + path + '?days=1' + query, undefined, admin);
+    assert.equal(response.status, 200, response.text);
+    return JSON.parse(response.text).data;
+  };
+  const { summary, series } = await read('/trends');
+  assert.equal(summary.count, 4);
+  assert.equal(series[0].count, 2);
+  assert.equal(series.at(-1).count, 2);
+  assert.deepEqual((await read('')).series.map(row => row.count), series.map(row => row.count));
+  assert.deepEqual((await read('/options')).models, ['first', 'last']);
+  assert.equal((await read('/events')).count, 4);
+  assert.equal((await read('/events', '&bucket=2026-10-31T01')).count, 2);
+  assert.equal((await read('/events', '&bucket=2026-11-01T00')).count, 2);
+});
+
+test('usage trends share event filters, average actual samples and ignore pagination', async t => {
+  const env = await fixture(t);
+  const { billing_id } = env.sqlite.prepare('SELECT billing_id FROM api_token').get();
+  const insert = env.sqlite.prepare('INSERT INTO billing_event VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const time = hours => new Date(now - hours * 3600000).toISOString();
+  const put = (id, hours, metrics, token = billing_id, channel = 'abc', model = 'm', settled = null) =>
+    insert.run(id, token, channel, model, 5, JSON.stringify({ prompt_tokens: 10, cached_tokens: 2, _metrics: metrics }),
+      0, time(hours), settled);
+  put('earlier', 3, { duration_ms: 900, first_token_ms: 200, cache_hit_percent: 0 });
+  put('later', 0, { duration_ms: 300, tokens_per_second: 34, cache_hit_percent: 80 });
+  put('last', 0, { duration_ms: 0, first_token_ms: 100 });
+  for (let i = 0; i < 20; i++) put('legacy' + i, 1);
+  put('other-token', 1, {}, 'deleted');
+  put('other-channel', 1, {}, billing_id, 'def');
+  put('other-model', 1, {}, billing_id, 'abc', 'm2');
+  put('other-status', 1, {}, billing_id, 'abc', 'm', time(1));
+  put('old', 25, {}, 'old-token', 'old-channel', 'old-model');
+  const get = async path => {
+    const response = await request(env, '/api/admin/usage/' + path, undefined, admin);
+    assert.equal(response.status, 200, response.text);
+    assert.doesNotMatch(response.text, /test-token|upstream-secret/);
+    return JSON.parse(response.text).data;
+  };
+  const options = await get('options?days=1');
+  assert.deepEqual(options.tokens, [{ id: 'deleted', name: null }, { id: billing_id, name: 'test' }]);
+  assert.deepEqual(options.channels, ['abc', 'def']);
+  assert.deepEqual(options.models, ['m', 'm2']);
+  const filter = '?days=1&model=m&channel=abc&status=pending&token=' + billing_id;
+  const page = await get('events' + filter + '&page=2');
+  const { summary, series } = await get('trends' + filter + '&page=2&bucket=' + time(3).slice(0, 13));
+  assert.equal(page.items.length, 3);
+  assert.equal(summary.count, page.count);
+  assert.equal(summary.cost, page.cost);
+  assert.equal(summary.tokens, 23 * 12);
+  assert.equal(summary.duration_ms, 400);
+  assert.equal(summary.first_token_ms, 150);
+  assert.equal(summary.cache_hit_percent, 40);
+  assert.equal(summary.tokens_per_second, 34);
+  assert.equal(series.length, 24);
+  assert.equal(series.at(-1).duration_ms, 150);
+  assert.equal(series.at(-2).duration_ms, null);
+  assert.equal(series.at(-3).count, 0);
+  assert.equal(series.at(-3).first_token_ms, null);
+  assert.equal(series.at(-4).label, time(3).slice(0, 13));
+  const day = await get('trends?days=30&channel=old-channel');
+  assert.equal(day.series.length, 30);
+  assert.equal(day.summary.count, 1);
+  assert.equal(day.summary.duration_ms, null);
+  const empty = await get('trends?status=estimated');
+  assert.equal(empty.series.length, 7);
+  assert.equal(empty.summary.count, 0);
+  assert.equal(empty.summary.cost, 0);
+});

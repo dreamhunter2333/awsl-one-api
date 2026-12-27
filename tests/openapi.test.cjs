@@ -69,7 +69,7 @@ test('OpenAPI covers every admin operation, its authentication and its actual su
   const fixed = { name: 'test', total_quota: 1, channel_keys: ['test'] };
   await run('post', 'token/{key}', fixed, 'first');
   await run('post', 'tokens', { key: 'second', config: fixed });
-  for (const path of ['db_status', 'channel', 'channel_keys', 'token', 'dashboard', 'pricing', 'usage', 'usage/events', 'catalog/{resource}/{id}']) {
+  for (const path of ['db_status', 'channel', 'channel_keys', 'token', 'dashboard', 'pricing', 'usage', 'usage/events', 'usage/trends', 'usage/options', 'catalog/{resource}/{id}']) {
     await run('get', path);
   }
   await run('post', 'channels/search', {});

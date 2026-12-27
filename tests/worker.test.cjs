@@ -326,6 +326,23 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
     assert.equal(row.usage.completion_tokens, 2);
   });
 
+  await t.test('usage charts and logs use the same token, model and channel on D1', async () => {
+    const options = (await admin('usage/options?days=7')).data;
+    const refs = options.tokens.filter(row => row.name === 'local test');
+    assert.ok(refs.length > 1);
+    assert.equal(new Set(refs.map(row => row.id)).size, refs.length);
+    assert.doesNotMatch(JSON.stringify(options), /token-openai|upstream-secret|api_key/);
+    const row = (await admin('usage/events?channel=openai')).data.items[0];
+    const filter = '?days=7&channel=openai&model=public-model&status=settled&token=' + row.token_id;
+    const logs = (await admin('usage/events' + filter)).data;
+    const { summary, series } = (await admin('usage/trends' + filter)).data;
+    assert.equal(series.length, 7);
+    assert.equal(summary.count, logs.count);
+    assert.equal(summary.cost, logs.cost);
+    assert.ok(summary.first_token_ms >= 0 && summary.first_token_ms !== null);
+    assert.ok(options.tokens.some(item => item.id === row.token_id));
+  });
+
   for (const type of ['openai-audio', 'azure-openai-audio']) await t.test(`${type} binary streams remain unbilled until body completion`, async () => {
     await reset(type);
     let finish;

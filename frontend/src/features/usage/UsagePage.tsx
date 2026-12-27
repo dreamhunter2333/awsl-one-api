@@ -1,9 +1,10 @@
+import { useLayoutEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { RefreshCw, ChevronDown, Search, X } from 'lucide-react'
+import { RefreshCw, ChevronDown, X } from 'lucide-react'
 import { admin } from '@/api/admin'
 import { PageContainer } from '@/components/ui/page-container'
-import { Input } from '@/components/ui/input'
+import { Trends } from './Trends'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -151,16 +152,91 @@ function Events({ items }: { items: UsageLogs['items'] }) {
   )
 }
 
+function Filter({
+  label, value, items, all, change,
+}: {
+  label: string
+  value: string
+  items: { id: string; name: string }[]
+  all: string
+  change: (value: string) => void
+}) {
+  const current = items.find(item => item.id === value)
+  return (
+    <Select value={'v' + value} onValueChange={next => change(next.slice(1))}>
+      <SelectTrigger aria-label={label} className="filter-field text-[13px]">
+        <SelectValue>{current?.name || value || all}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="v">{all}</SelectItem>
+        {items.map(item => (
+          <SelectItem key={item.id} value={'v' + item.id} className="break-all">
+            {item.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
 export default function UsagePage() {
   const [params, setParams] = useSearchParams()
   const days = params.get('days') || '7'
-  const page = Number(params.get('page') || 1)
+  const pageParam = params.get('page')
+  const page = Number(pageParam || 1)
   const search = params.toString()
+  const period = new URLSearchParams(params)
+  period.delete('page')
+  period.delete('bucket')
+  const scope = period.toString()
+  const options = useQuery({
+    queryKey: ['usage', 'options', days],
+    queryFn: ({ signal }) => admin.usageOptions(days, signal),
+  })
+  const trends = useQuery({
+    queryKey: ['usage', 'trends', scope],
+    queryFn: ({ signal }) => admin.trends(scope, signal),
+  })
   const query = useQuery({
     queryKey: ['usage', 'events', search],
     queryFn: ({ signal }) => admin.logs(search, signal),
   })
   const { data } = query
+  const bucket = params.get('bucket')
+  useLayoutEffect(() => {
+    if (!bucket && !pageParam) {
+      document.getElementById('main-content')?.scrollTo(0, 0)
+    } else if (!query.isPending) {
+      document.getElementById('usage-events')?.scrollIntoView({ block: 'start' })
+    }
+  }, [bucket, pageParam, query.isPending])
+  const tokens = options.data?.tokens ?? []
+  const filters = [
+    {
+      key: 'token', label: '令牌', all: '全部令牌',
+      items: tokens.map(({ id, name }, i) => ({
+        id,
+        name: name && name !== tokens[i - 1]?.name && name !== tokens[i + 1]?.name
+          ? name : (name || '已删除') + ' · ' + id.slice(-6),
+      })),
+    },
+    {
+      key: 'model', label: '模型名称', all: '全部模型',
+      items: options.data?.models.map(id => ({ id, name: id })) ?? [],
+    },
+    {
+      key: 'channel', label: '频道标识', all: '全部频道',
+      items: options.data?.channels.map(id => ({ id, name: id })) ?? [],
+    },
+    {
+      key: 'status', label: '计费状态', all: '全部记录',
+      items: [
+        { id: 'settled', name: '已结算' },
+        { id: 'pending', name: '待结算' },
+        { id: 'estimated', name: '估算用量' },
+      ],
+    },
+  ]
   function update(fields: Record<string, string>) {
     const next = new URLSearchParams(params)
     next.delete('page')
@@ -168,7 +244,6 @@ export default function UsagePage() {
       if (value) next.set(name, value)
       else next.delete(name)
     setParams(next)
-    document.getElementById('main-content')?.scrollTo(0, 0)
   }
   return (
     <PageContainer
@@ -180,81 +255,55 @@ export default function UsagePage() {
             size="icon"
             variant="outline"
             aria-label="刷新明细"
-            disabled={query.isFetching}
-            onClick={() => query.refetch()}
+            disabled={query.isFetching || trends.isFetching || options.isFetching}
+            onClick={() => {
+              void query.refetch()
+              void trends.refetch()
+              void options.refetch()
+            }}
           >
             <RefreshCw />
           </Button>
         </>
       }
     >
-      <div className="panel overflow-hidden">
-        <form
-          key={search}
-          className="p-4 flex items-center gap-2 flex-wrap"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const f = new FormData(e.currentTarget)
-            const status = String(f.get('status') ?? '')
-            update({
-              model: String(f.get('model')).trim(),
-              channel: String(f.get('channel')).trim(),
-              status: status === 'any' ? '' : status,
-            })
-          }}
+      <div className="mb-4 flex items-center gap-2">
+        <div className="grid min-w-0 flex-1 grid-cols-2 gap-2 md:grid-cols-4">
+          {filters.map(({ key, ...filter }) => (
+            <Filter
+              {...filter}
+              key={key}
+              value={params.get(key) ?? ''}
+              change={value => update({ [key]: value, bucket: '' })}
+            />
+          ))}
+        </div>
+        <Button
+          variant="ghost"
+          disabled={!bucket && !filters.some(({ key }) => params.has(key))}
+          onClick={() => setParams({ days })}
         >
-          <Input
-            name="channel"
-            className="filter-field min-w-36 flex-1"
-            aria-label="频道标识"
-            placeholder="频道标识"
-            maxLength={512}
-            defaultValue={params.get('channel') ?? ''}
-          />
-          <Input
-            name="model"
-            className="filter-field min-w-36 flex-1"
-            aria-label="模型名称"
-            placeholder="模型名称"
-            maxLength={512}
-            defaultValue={params.get('model') ?? ''}
-          />
-          <Select name="status" defaultValue={params.get('status') || 'any'}>
-            <SelectTrigger
-              aria-label="计费状态"
-              className="w-auto max-sm:flex-1"
+          重置
+        </Button>
+      </div>
+      {options.isError && <p role="alert" className="mb-4 text-destructive">筛选选项加载失败，请刷新重试。</p>}
+      {trends.isError ? (
+        <p className="panel p-5 text-destructive" role="alert">趋势加载失败，请刷新重试。</p>
+      ) : (
+        <Trends data={trends.data} selected={bucket} select={bucket => update({ bucket })} />
+      )}
+      <div id="usage-events" className="panel mt-5 overflow-hidden">
+        <div className="panel-bar text-[13px]">
+          <h2 className="text-base">计费记录</h2>
+          {bucket && (
+            <button
+              className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs text-accent-foreground"
+              onClick={() => update({ bucket: '' })}
+              aria-label="清除时段筛选"
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">全部记录</SelectItem>
-              <SelectItem value="settled">已结算</SelectItem>
-              <SelectItem value="pending">待结算</SelectItem>
-              <SelectItem value="estimated">估算用量</SelectItem>
-            </SelectContent>
-          </Select>
-          <Button type="submit">
-            <Search />
-            查询
-          </Button>
-          <Button variant="ghost" type="reset" onClick={() => setParams({})}>
-            重置
-          </Button>
-        </form>
-        <div className="border-t flex flex-wrap items-center gap-3 px-5 py-3 text-[13px]">
-          {['token', 'bucket'].map(
-            (key) =>
-              params.has(key) && (
-                <button
-                  key={key}
-                  className="bg-accent text-accent-foreground rounded-md px-2 py-1 flex items-center gap-1 text-xs break-all"
-                  onClick={() => update({ [key]: '' })}
-                >
-                  {key === 'token' ? '令牌 ID ' : 'UTC '}
-                  {params.get(key)}
-                  <X className="size-3 shrink-0" />
-                </button>
-              ),
+              {bucket.replace('T', ' ')}{bucket.includes('T') && ':00'} UTC
+              <X className="size-3 shrink-0" />
+            </button>
           )}
           {data && (
             <span className="ml-auto">
@@ -263,6 +312,7 @@ export default function UsagePage() {
             </span>
           )}
         </div>
+        <div className="border-t" />
         {query.isError ? (
           <p className="text-center text-destructive py-12" role="alert">
             无法读取明细，请重置筛选或刷新重试。

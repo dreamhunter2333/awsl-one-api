@@ -92,6 +92,8 @@ src/
 | 方法和路径 | 输入与行为 |
 | --- | --- |
 | `GET /usage` | `days` 为 1、7 或 30，默认 7。返回 UTC 小时或日序列与按费用排序的前五个频道和模型 |
+| `GET /usage/options` | 按 `days` 返回周期内有计费记录的令牌（计费 ID 和名称）、模型和频道。已删除令牌的名称为 `null` |
+| `GET /usage/trends` | 接受 `days`、`channel`、`model`、`token` 和 `status`。返回周期汇总和按 UTC 小时或日分组的用量与性能均值，无记录的时段用量为 0，缺失的性能指标为 `null` |
 | `GET /usage/events` | 同样接受 `days`，可叠加 `bucket`（UTC 日或小时）、`channel`、`model`、`token`（计费 ID）、`status`（pending、settled 或 estimated）和 `page`。按时间和 ID 倒序，每页 20 条，返回匹配的总笔数、总费用和当页明细 |
 | `POST /channels/search` | 支持 `term`、`page`、`size` 和频道 `type`。返回名称、类型、端点、模型数量及前三个模型名、路由优先级与权重、七日笔数和每日费用 |
 | `POST /tokens/search` | 支持相同的搜索和分页参数。可选 `scope` 为 `all` 或 `restricted`。返回掩码标识、授权频道数与配额 |

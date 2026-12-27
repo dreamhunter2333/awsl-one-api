@@ -2,7 +2,7 @@ import { Hono } from "hono"
 import { fromHono, OpenAPIRoute } from 'chanfana';
 import { adminOperation, adminResponses } from '../model';
 import { ChannelSearchEndpoint, TokenSearchEndpoint, ResourceDetailEndpoint } from "./catalog_api"
-import { UsageEndpoint, UsageLogEndpoint } from "./usage_api"
+import { UsageEndpoint, UsageLogEndpoint, UsageTrendsEndpoint, UsageOptionsEndpoint } from "./usage_api"
 import { DashboardEndpoint } from "./dashboard_api"
 import { DBInitializeEndpoint, DBStatusEndpoint } from "./db_api"
 import {
@@ -52,6 +52,8 @@ api.delete("/api/admin/tokens/:key", TokenDeleteByIdEndpoint)
 api.get("/api/admin/catalog/:resource/:id", ResourceDetailEndpoint)
 api.get("/api/admin/usage", UsageEndpoint)
 api.get("/api/admin/usage/events", UsageLogEndpoint)
+api.get("/api/admin/usage/trends", UsageTrendsEndpoint)
+api.get("/api/admin/usage/options", UsageOptionsEndpoint)
 api.get("/api/admin/dashboard", DashboardEndpoint)
 api.get("/api/admin/channel_keys", ChannelKeysEndpoint)
 api.get("/api/admin/channel", ChannelGetEndpoint)
