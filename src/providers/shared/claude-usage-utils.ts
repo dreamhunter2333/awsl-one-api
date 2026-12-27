@@ -1,6 +1,6 @@
-import { readObservedJson } from "./json-observer"
-import { isEventStream } from "./transport"
-import { readSse } from "./sse"
+import { observeJson } from "./json-observer"
+import { BodyObserver, isEventStream } from "./transport"
+import { observeSse } from "./sse"
 
 type ClaudeUsage = {
     input_tokens?: number;
@@ -28,26 +28,25 @@ const normalizeClaudeUsage = (raw: ClaudeUsage | undefined): Usage | null => {
     };
 };
 
-export const checkoutClaudeUsage = async (usage: UsageTracker, observed: Response): Promise<void> => {
-    if (isEventStream(observed)) {
+export const observeClaude = (response: Response, tracker: UsageTracker): BodyObserver => {
+    if (isEventStream(response)) {
         let accumulated: ClaudeUsage | undefined
         let completed = false
-        try {
-            await readSse(observed.body ?? undefined, event => {
-                if (event.type === "error") usage.fail()
-                if (event.type === "message_stop") completed = true
-                if (event.type === "message_start" && event.message?.usage) accumulated = { ...event.message.usage }
-                if (event.type === "message_delta" && event.usage) accumulated = { ...accumulated, ...event.usage }
-            })
-        } finally {
-            if (!completed) usage.fail()
+        return observeSse(event => {
+            if (event.type === "error") tracker.fail()
+            if (event.type === "message_stop") completed = true
+            if (event.type === "content_block_delta" && (event.delta?.text || event.delta?.partial_json)) tracker.output()
+            if (event.type === "message_start" && event.message?.usage) accumulated = { ...event.message.usage }
+            if (event.type === "message_delta" && event.usage) accumulated = { ...accumulated, ...event.usage }
+        }, () => {
+            if (!completed) tracker.fail()
             const normalized = normalizeClaudeUsage(accumulated)
-            if (normalized) await usage.save(normalized)
-        }
-        return
+            if (normalized) return tracker.save(normalized)
+        }, ["type", "error", "usage", "delta", { name: "message", fields: ["usage"] }])
     }
-    const body = await readObservedJson<{ usage?: ClaudeUsage; error?: unknown }>(observed, ["usage", "error"])
-    if (body.error) { usage.fail(); return }
-    const normalized = normalizeClaudeUsage(body.usage)
-    if (normalized) await usage.save(normalized)
+    return observeJson<{ usage?: ClaudeUsage; error?: unknown }>(["usage", "error"], body => {
+        if (body.error) return tracker.fail()
+        const normalized = normalizeClaudeUsage(body.usage)
+        if (normalized) return tracker.save(normalized)
+    })
 }

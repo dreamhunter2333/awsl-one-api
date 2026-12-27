@@ -5,7 +5,7 @@
     "deploy": "pnpm build && wrangler deploy --minify",
     "cf-typegen": "npx wrangler types --include-env=false",
     "typecheck": "tsc --noEmit",
-    "bench": "node --test tests/benchmark.cjs",
+    "bench": "node --test --test-concurrency=1 tests/benchmark.cjs tests/worker-benchmark.cjs",
     "test": "node --test tests/regression.test.cjs tests/openapi.test.cjs",
     "test:worker": "node --test tests/worker.test.cjs",
     "check": "pnpm test && pnpm build && pnpm test:worker && pnpm -C frontend lint",

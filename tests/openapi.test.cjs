@@ -86,6 +86,17 @@ test('OpenAPI covers every admin operation, its authentication and its actual su
   }
 });
 
+test('usage event schema covers measured requests and legacy rows', async t => {
+  const env = await fixture(t);
+  t.mock.method(global, 'fetch', chatResponse);
+  await request(env, '/v1/chat/completions', { model: 'test-model' }, auth);
+  env.sqlite.exec(`INSERT INTO billing_event (id, token_id, channel, model, cost, usage, estimated, occurred_at, settled_at)
+    VALUES ('old', 'legacy', 'ch', 'm', 0, 'null', 0, datetime('now'), datetime('now'))`);
+  const path = '/api/admin/usage/events';
+  const { data } = await checkResponse((await contract).paths[path].get, await request(env, path, undefined, admin));
+  assert.deepEqual(data.items.map(row => row.metrics?.status ?? null).sort(), [200, null]);
+});
+
 test('OpenAPI validates subscription boundaries, channel rules and both admin error formats', async t => {
   const env = await fixture(t);
   const { paths } = await contract;

@@ -13,9 +13,25 @@ export function isEmbeddingModel(config: ChannelConfig, model: string): boolean 
     return patterns.includes(model) || !!matchWildcard(patterns, model);
 }
 
-export const parseChannel = (row: Pick<ChannelConfigRow, "value">): ChannelConfig | null => {
-    const parsed = channelConfigSchema.safeParse(getJsonObjectValue(row.value));
-    return parsed.success ? parsed.data : null;
+// Only memoize parsed snapshots. Authorization and the raw config still come from D1 on every request.
+const channels = new Map<string, ChannelConfig>();
+let cachedChars = 0;
+const maxChars = 512 * 1024;
+
+export const parseChannel = ({ value }: Pick<ChannelConfigRow, "value">): ChannelConfig | null => {
+    const cached = channels.get(value);
+    if (cached) return cached;
+    const parsed = channelConfigSchema.safeParse(getJsonObjectValue(value));
+    if (!parsed.success) return null;
+    if (value.length > maxChars) return parsed.data;
+    while (channels.size >= 512 || cachedChars + value.length > maxChars) {
+        const oldest = channels.keys().next().value!;
+        cachedChars -= oldest.length;
+        channels.delete(oldest);
+    }
+    channels.set(value, parsed.data);
+    cachedChars += value.length;
+    return parsed.data;
 };
 
 const MAX_ATTEMPTS = 3;

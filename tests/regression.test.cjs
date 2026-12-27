@@ -95,6 +95,12 @@ test('HTTP failures switch channels with three attempts maximum; client errors d
   calls = 0;
   global.fetch = async () => { calls++; return new Response('bad request', { status: 400 }); };
   assert.equal((await proxy(env)).status, 400);
+  const { items } = JSON.parse((await request(env, '/api/admin/usage/events', undefined, admin)).text).data;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].metrics.retries, 1);
+  assert.equal(items[0].metrics.first_token_ms, undefined);
+  assert.equal(items[0].metrics.tokens_per_second, undefined);
+  assert.deepEqual(console.warn.mock.calls.map(call => call.arguments[1].status), [503, 429, 429, 429, 400]);
   assert.equal(calls, 1);
 });
 
@@ -944,6 +950,7 @@ test('usage reports isolate UTC periods, billing identities, pending and estimat
   assert.equal(page.count, 21);
   assert.equal(page.items.length, 1);
   assert.equal(page.items[0].usage.prompt_tokens, 5);
+  assert.equal(page.items[0].metrics, null);
   assert.equal((await read('/events?status=settled')).count, 0);
   assert.equal((await read('/events?channel=other')).cost, 0);
 });
@@ -1132,4 +1139,129 @@ test('partial modality breakdowns correctly separate image, text and Claude cach
   global.fetch = async () => Response.json({ usage: { cache_creation_input_tokens: 5, cache_creation: { ephemeral_5m_input_tokens: 3 } } });
   await proxy(env, undefined, '/v1/messages');
   assert.equal(usage(env) - before, 3 * 3 + 2 * 5);
+});
+
+test('SSE fast path respects split error labels and terminal markers', async t => {
+  const env = await fixture(t, [config()], { 'test-model': { ...price, request: 20 } });
+  const parts = ['data: {"choices":[]}\n\neve', 'nt: error\r', '\ndata: [DONE]\n\n'];
+  global.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(new TextEncoder().encode(part));
+      controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const result = await proxy(env, { model: 'test-model', stream: true });
+  assert.equal(result.text, parts.join(''));
+  assert.equal(usage(env), 0);
+});
+
+test('stream metrics ignore heartbeats, roles and usage trailers and count cached input only once', async t => {
+  const env = await fixture(t);
+  let now = Date.now() - 1000;
+  t.mock.method(Date, 'now', () => now);
+  let stream;
+  global.fetch = async () => {
+    now += 25;
+    return new Response(new ReadableStream({ start(controller) { stream = controller; } }),
+      { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const { response, pending } = await request(env, '/v1/chat/completions', { model: 'test-model', stream: true }, auth, false);
+  const reader = response.body.getReader();
+  const send = async (text, delay) => {
+    now += delay;
+    stream.enqueue(new TextEncoder().encode(text));
+    assert.equal(new TextDecoder().decode((await reader.read()).value), text);
+  };
+  await send(': ping\n\ndata: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n', 10);
+  const tool = { function: { arguments: 'a'.repeat(70000) } };
+  const choices = [{ delta: {} }, { delta: { tool_calls: [{}, tool] } }];
+  await send('data: ' + JSON.stringify({ choices }) + '\n\n', 15);
+  await send('data: {"choices":[{"delta":{"content":"b"}}]}\n\n', 100);
+  await send(sse([{ usage: { prompt_tokens: 100, completion_tokens: 11,
+    prompt_tokens_details: { cached_tokens: 25, cache_write_tokens: 15 } } }]), 50);
+  stream.close();
+  await reader.read();
+  await Promise.all(pending);
+  const [row] = JSON.parse((await request(env, '/api/admin/usage/events', undefined, admin)).text).data.items;
+  assert.deepEqual(row.metrics, { routing_ms: 0, headers_ms: 25, duration_ms: 200, first_token_ms: 50,
+    tokens_per_second: 100, cache_hit_percent: 25, status: 200, retries: 0, failed: false });
+  assert.equal(row.usage.prompt_tokens, 60);
+  assert.ok(!('_metrics' in row.usage));
+  assert.equal(row.cost, 99.5);
+});
+
+test('cached routing snapshots refresh immediately on price, credential, deployment and permission changes', async t => {
+  const env = await fixture(t);
+  const seen = [];
+  global.fetch = async req => {
+    seen.push([req.headers.get('authorization'), (await req.json()).model]);
+    return chatResponse();
+  };
+  await proxy(env);
+  await proxy(env);
+  assert.equal(usage(env), 28);
+  await request(env, '/api/admin/pricing', { 'test-model': { input: 3, output: 0 } }, admin);
+  await request(env, '/api/admin/channel/test-0', config('openai', {
+    api_key: 'rotated', deployment_mapper: { 'test-model': 'next' },
+  }), admin);
+  await proxy(env);
+  assert.deepEqual(seen.at(-1), ['Bearer rotated', 'next']);
+  assert.equal(usage(env), 58);
+  await request(env, '/api/admin/token/test-token', { name: 'test', channel_keys: [], total_quota: 58 }, admin);
+  assert.equal((await proxy(env)).status, 402);
+  env.sqlite.exec("DELETE FROM api_token");
+  assert.equal((await proxy(env)).status, 401);
+  assert.equal(seen.length, 3);
+});
+
+test('slow readers and cancellation retain backpressure and settle incomplete SSE once', async t => {
+  const env = await fixture(t, [config()], { 'test-model': { ...price, request: 20 } });
+  let produced = 0;
+  let cancelled = false;
+  const delta = new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n');
+  global.fetch = async () => new Response(new ReadableStream({
+    pull(controller) { produced++; controller.enqueue(delta); },
+    cancel() { cancelled = true; },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const { response, pending } = await request(env, '/v1/chat/completions', { model: 'test-model', stream: true }, auth, false);
+  const reader = response.body.getReader();
+  await reader.read();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(produced <= 2);
+  await reader.cancel();
+  await Promise.all(pending);
+  assert.ok(cancelled);
+  const { items } = JSON.parse((await request(env, '/api/admin/usage/events', undefined, admin)).text).data;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].cost, 0);
+  assert.equal(items[0].usage, null);
+  assert.equal(items[0].metrics.failed, true);
+  assert.equal(items[0].metrics.tokens_per_second, undefined);
+});
+
+test('cancelling during a Responses binding preserves reported usage later in the same chunk', async t => {
+  const env = await fixture(t, [config('openai-responses')], { 'test-model': { ...price, request: 20 } });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  env.stats.beforeRun = sql => {
+    if (!sql.includes('INSERT INTO response_route')) return;
+    started.resolve();
+    return release.promise;
+  };
+  global.fetch = async () => new Response(sse([
+    { type: 'response.created', response: { id: 'same-chunk' } },
+    { type: 'response.completed', response: { id: 'same-chunk', usage: { input_tokens: 10, output_tokens: 2 } } },
+  ]), { headers: { 'content-type': 'text/event-stream' } });
+  const { response, pending } = await request(env, '/v1/responses', { model: 'test-model', stream: true }, auth, false);
+  const reader = response.body.getReader();
+  const read = reader.read();
+  await started.promise;
+  const cancel = reader.cancel();
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  await Promise.all([read, cancel, ...pending]);
+  const { items } = JSON.parse((await request(env, '/api/admin/usage/events', undefined, admin)).text).data;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].cost, 14);
+  assert.equal(items[0].metrics.failed, true);
 });

@@ -1,6 +1,6 @@
-import { readObservedJson } from "./json-observer"
-import { mediaType, drainResponse, isEventStream } from "./transport"
-import { readSse } from "./sse"
+import { observeJson } from "./json-observer"
+import { mediaType, BodyObserver, isEventStream } from "./transport"
+import { observeSse } from "./sse"
 import { normalizeUsage } from "./usage-utils"
 
 type ImageTokensDetails = {
@@ -76,42 +76,23 @@ const normalizeImageUsage = (raw?: ImageUsage): Usage | null => {
     }
 }
 
-export const checkoutImageUsage = async (
-    tracker: UsageTracker,
-    response: Response,
-): Promise<void> => {
-    try {
-        if (isEventStream(response)) {
-            let completed = false
-            let usage: Usage | null = null
-            try {
-                await readSse(response.body ?? undefined, event => {
-                    if (event.type === "error" || event.error) tracker.fail()
-                    if (event.type === "image_generation.completed") completed = true
-                    const next = normalizeImageUsage(event.usage)
-                    if (next) usage = next
-                }, ["type", "error", "usage"])
-            } finally {
-                if (!completed) tracker.fail()
-                if (usage) await tracker.save(usage)
-            }
-            return
-        }
-        const contentType = mediaType(response)
-        if (contentType !== "application/json") {
-            return drainResponse(response)
-        }
-
-        const resJson = await readObservedJson<ImageResponse>(response, ["error", "usage"])
-        if (resJson.error) { tracker.fail(); return }
-        const usage = normalizeImageUsage(resJson.usage)
-        if (!usage) {
-            return
-        }
-
-        await tracker.save(usage)
-    } catch (error) {
-        tracker.fail()
-        console.error("Error logging image usage data:", error)
+export const observeImage = (response: Response, tracker: UsageTracker): BodyObserver => {
+    if (isEventStream(response)) {
+        let completed = false
+        let usage: Usage | null = null
+        return observeSse(event => {
+            if (event.type === "error" || event.error) tracker.fail()
+            if (event.type === "image_generation.completed") completed = true
+            usage = normalizeImageUsage(event.usage) ?? usage
+        }, () => {
+            if (!completed) tracker.fail()
+            if (usage) return tracker.save(usage)
+        })
     }
+    if (mediaType(response) !== "application/json") return { finish() {} }
+    return observeJson<ImageResponse>(["error", "usage"], body => {
+        if (body.error) return tracker.fail()
+        const usage = normalizeImageUsage(body.usage)
+        if (usage) return tracker.save(usage)
+    })
 }

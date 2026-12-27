@@ -94,7 +94,7 @@ export class UsageLogEndpoint extends OpenAPIRoute {
         if (status === "settled") where.push("settled_at IS NOT NULL");
         const condition = where.join(" AND ");
         const pageSize = 20;
-        type Row = Omit<UsageLogs["items"][number], "usage"> & { usage: string; count: number; total: number };
+        type Row = Omit<UsageLogs["items"][number], "usage" | "metrics"> & { usage: string | null; count: number; total: number };
         const { results } = await c.env.DB.prepare(`
             WITH page AS (
                 SELECT * FROM billing_event WHERE ${condition} ORDER BY occurred_at DESC, id DESC LIMIT ? OFFSET ?
@@ -109,9 +109,10 @@ export class UsageLogEndpoint extends OpenAPIRoute {
             ORDER BY page.occurred_at DESC, page.id DESC
         `).bind(...args, pageSize, (Number(query.page ?? 1) - 1) * pageSize, ...args).all<Row>();
         const { count, total } = results[0];
-        const items = results.filter(row => row.id).map(({ count, total, usage, ...event }) => ({
-            ...event, usage: usage ? JSON.parse(usage) : null,
-        }));
+        const items = results.filter(row => row.id).map(({ count, total, usage, ...event }) => {
+            const { _metrics, ...tokens } = usage ? JSON.parse(usage) ?? {} : {};
+            return { ...event, metrics: _metrics ?? null, usage: Object.keys(tokens).length ? tokens : null };
+        });
         return { success: true, data: { count, cost: total, pageSize, items } };
     }
 }

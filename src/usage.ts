@@ -8,7 +8,16 @@ export const report = z.object({
     models: z.array(rank),
 });
 
+const metrics = z.object({
+    routing_ms: z.number(), headers_ms: z.number(), duration_ms: z.number(),
+    first_token_ms: z.number().optional(), tokens_per_second: z.number().optional(),
+    cache_hit_percent: z.number().optional(),
+    status: z.number(), retries: z.number(), failed: z.boolean(),
+});
+export type RequestMetrics = z.infer<typeof metrics>;
+
 const event = z.object({
+    metrics: metrics.nullable(),
     id: z.string(), occurred_at: z.string(), settled_at: z.string().nullable(),
     channel: z.string(), model: z.string(), token_id: z.string(), name: z.string().nullable(),
     cost: z.number(), estimated: z.number(), usage: z.record(z.string(), z.number()).nullable(),

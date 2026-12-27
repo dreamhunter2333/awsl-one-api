@@ -1,19 +1,17 @@
+import type { BodyObserver } from "./transport";
 import { JsonFields, type JsonField } from "./json-observer";
 
-const MAX_EVENT_SIZE = 4 * 1024 * 1024;
+const MAX_EVENT_SIZE = 64 * 1024;
 
-export const readSse = async (
-    stream: ReadableStream<Uint8Array> | undefined,
+export const observeSse = (
     onEvent: (event: Record<string, any>) => void | Promise<void>,
-    fields?: readonly JsonField[],
-    onChunkObserved?: () => void,
-): Promise<boolean> => {
-    if (!stream) throw new Error("Missing upstream stream");
-    const reader = stream.getReader();
+    onEnd: (done: boolean, complete: boolean) => void | Promise<void>,
+    fields: readonly JsonField[] = ["type", "error", "usage"],
+): BodyObserver => {
     const decoder = new TextDecoder();
     let label = "";
     let value = "";
-    let projection = fields ? new JsonFields(fields) : undefined;
+    let projection: JsonFields | undefined;
     let line: "prefix" | "data" | "event" | "ignore" = "prefix";
     let prefix = "";
     let eventName = "";
@@ -23,7 +21,7 @@ export const readSse = async (
 
     const append = (fragment: string) => {
         if (!projection && value.length + fragment.length > MAX_EVENT_SIZE) {
-            projection = new JsonFields(["type", "error", "usage", { name: "message", fields: ["usage"] }]);
+            projection = new JsonFields(fields);
             projection.write(value);
             value = "";
         }
@@ -56,32 +54,36 @@ export const readSse = async (
         if (line === "event") eventName += fragment.slice(offset, offset + Math.max(0, 128 - eventName.length));
     };
 
+    const dispatch = (data: string) => {
+        let event: Record<string, any> | null = projection?.finish() ?? null;
+        if (!projection && data) {
+            if (data.trim() === "[DONE]") {
+                done = true;
+                if (label === "error") return onEvent({ type: label });
+                return;
+            }
+            try {
+                event = JSON.parse(data);
+            } catch {
+                // A malformed event cannot invalidate usage in later events.
+            }
+        }
+        if (event && typeof event === "object") {
+            if (label === "error" || (!event.type && label)) event.type = label;
+            return onEvent(event);
+        }
+        if (label === "error") return onEvent({ type: label });
+    };
+
     const endLine = () => {
         let pending: void | Promise<void> = undefined;
         if (line === "data") append("\n");
         if (line === "event") label = eventName;
         if (line === "prefix" && !prefix) {
-            let event: Record<string, any> | null = projection?.finish() ?? null;
-            if (!projection && value.trim()) {
-                if (value.trim() === "[DONE]") {
-                    done = true;
-                } else {
-                    try {
-                        event = JSON.parse(value);
-                    } catch {
-                        // A malformed event cannot invalidate usage in later events.
-                    }
-                }
-            }
-            if (event && typeof event === "object") {
-                if (label === "error" || (!event.type && label)) event.type = label;
-                pending = onEvent(event);
-            } else if (label === "error") {
-                pending = onEvent({ type: label });
-            }
+            pending = dispatch(value);
             label = "";
             value = "";
-            projection = fields ? new JsonFields(fields) : undefined;
+            projection = undefined;
         }
         line = "prefix";
         prefix = "";
@@ -90,38 +92,38 @@ export const readSse = async (
         return pending;
     };
 
-    try {
-        while (true) {
-            const { done: ended, value: bytes } = await reader.read();
-            const chunk = ended ? decoder.decode() : decoder.decode(bytes, { stream: true });
-            if (!chunk) {
-                if (ended) break;
-                onChunkObserved?.();
+    const newline = /[\r\n]/g;
+    const consumeChunk = (chunk: string, offset: number): void | Promise<void> => {
+        newline.lastIndex = offset;
+        for (let match = newline.exec(chunk); match; match = newline.exec(chunk)) {
+            // Complete single-line frames can be parsed without assembling fragmented fields.
+            if (line === "prefix" && !prefix && !label && !value && !projection &&
+                chunk.startsWith("data:", offset) && chunk.startsWith("\n\n", match.index) &&
+                match.index - offset <= MAX_EVENT_SIZE) {
+                const pending = dispatch(chunk.slice(offset + 5, match.index));
+                offset = newline.lastIndex = match.index + 2;
+                if (pending) return pending.then(() => consumeChunk(chunk, offset));
                 continue;
             }
-            let offset = skipLineFeed && chunk[0] === "\n" ? 1 : 0;
-            skipLineFeed = false;
-            const newline = /[\r\n]/g;
-            newline.lastIndex = offset;
-            for (let match = newline.exec(chunk); match; match = newline.exec(chunk)) {
-                consume(chunk.slice(offset, match.index));
-                const pending = endLine();
-                if (pending) await pending;
-                offset = match.index + 1;
-                if (match[0] === "\r") {
-                    if (chunk[offset] === "\n") newline.lastIndex = ++offset;
-                    else if (offset === chunk.length) skipLineFeed = true;
-                }
+            consume(chunk.slice(offset, match.index));
+            const pending = endLine();
+            offset = match.index + 1;
+            if (match[0] === "\r") {
+                if (chunk[offset] === "\n") newline.lastIndex = ++offset;
+                else if (offset === chunk.length) skipLineFeed = true;
             }
-            consume(chunk.slice(offset));
-            if (ended) break;
-            onChunkObserved?.();
+            if (pending) return pending.then(() => consumeChunk(chunk, offset));
         }
-        return done;
-    } catch (error) {
-        void reader.cancel().catch(() => {});
-        throw error;
-    } finally {
-        reader.releaseLock();
-    }
+        consume(chunk.slice(offset));
+    };
+    return {
+        write(bytes) {
+            const chunk = decoder.decode(bytes, { stream: true });
+            if (!chunk) return;
+            const offset = skipLineFeed && chunk[0] === "\n" ? 1 : 0;
+            skipLineFeed = false;
+            return consumeChunk(chunk, offset);
+        },
+        finish(complete) { return onEnd(done, complete); },
+    };
 };

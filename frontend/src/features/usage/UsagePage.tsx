@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/select'
 import { Period } from './period'
 import { cost, count } from './format'
-import type { UsageLogs } from '../../../../src/usage'
+import type { RequestMetrics, UsageLogs } from '../../../../src/usage'
 
 const names: Record<string, string> = {
   total_tokens: '总 Token 数',
@@ -28,6 +28,31 @@ const names: Record<string, string> = {
   image_output_tokens: '图像输出',
   image_cached_tokens: '图像缓存',
 }
+function PerformanceDetails({ data }: { data: RequestMetrics }) {
+  const values = [
+    ['总耗时', count(data.duration_ms) + ' ms'],
+    ['鉴权与路由', count(data.routing_ms) + ' ms'],
+    ['收到响应头', count(data.headers_ms) + ' ms'],
+    ['首个输出', data.first_token_ms != null && count(data.first_token_ms) + ' ms'],
+    ['生成速度（约）', data.tokens_per_second != null && count(data.tokens_per_second) + ' tokens/s'],
+    ['输入缓存命中率', data.cache_hit_percent != null && data.cache_hit_percent + '%'],
+    ['上游状态', 'HTTP ' + data.status + (data.failed ? ' · 响应异常' : '')],
+    ['重试次数', count(data.retries)],
+  ] as const
+  return (
+    <dl className="flex flex-wrap gap-x-8 gap-y-3 border-t pt-4 tabular-nums">
+      {values.map(([label, value]) =>
+        value && (
+          <div key={label}>
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="mt-1 text-sm font-semibold">{value}</dd>
+          </div>
+        ),
+      )}
+    </dl>
+  )
+}
+
 const columns =
   'grid grid-cols-2 gap-x-4 gap-y-2 md:grid-cols-[1.15fr_1.25fr_1fr_1fr_5rem_1fr_1rem] items-center'
 function Events({ items }: { items: UsageLogs['items'] }) {
@@ -93,6 +118,7 @@ function Events({ items }: { items: UsageLogs['items'] }) {
             <ChevronDown className="size-4 text-muted-foreground group-open:rotate-180 max-md:absolute max-md:right-4 max-md:top-4" />
           </summary>
           <div className="bg-muted/50 px-4 pb-4 sm:px-5 text-xs space-y-3">
+            {row.metrics && <PerformanceDetails data={row.metrics} />}
             <dl className="flex flex-wrap gap-x-8 gap-y-3 border-t pt-4">
               {row.usage ? (
                 Object.entries(row.usage).map(([key, value]) => (

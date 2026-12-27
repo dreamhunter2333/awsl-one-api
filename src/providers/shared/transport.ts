@@ -88,97 +88,86 @@ export const isRetryableStatus = (status: number): boolean => {
     return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 };
 
-const finishUsage = async (task: Promise<void>, tracker: UsageTracker, forwarded: Promise<void> = Promise.resolve()): Promise<void> => {
-    try {
-        await task;
-    } catch (error) {
-        tracker.fail();
-        console.error("Unable to read upstream usage", error);
-    } finally {
-        await forwarded;
-        await tracker.complete();
-    }
-};
-
-export const drainResponse = async (response: Response): Promise<void> => {
-    const reader = response.body?.getReader();
-    if (!reader) return;
-    try {
-        while (!(await reader.read()).done) {}
-    } finally {
-        reader.releaseLock();
-    }
+export type BodyObserver = {
+    write?: (chunk: Uint8Array) => void | Promise<void>;
+    finish: (complete: boolean) => void | Promise<void>;
 };
 
 export const forwardWithUsage = (
-    c: Context<HonoCustomType>, response: Response, tracker: UsageTracker,
-    readUsage: (response: Response, chunkObserved?: () => void) => Promise<void>,
-    observationBarrier?: "chunk" | "eof",
+    c: Context<HonoCustomType>, response: Response, tracker: UsageTracker, observer: BodyObserver,
 ): Response => {
-    if (!response.ok) return response;
-    if (!response.body) {
-        c.executionCtx.waitUntil(finishUsage(readUsage(response), tracker));
+    const reader = response.body?.getReader();
+    let cancelled = false;
+    let observing: Promise<void> | undefined;
+    let observationFailed = false;
+    const fail = (error: unknown) => {
+        observationFailed = true;
+        tracker.fail();
+        console.error("Unable to read upstream usage", error);
+    };
+    let finishing: Promise<void> | undefined;
+    const finish = (complete: boolean) => finishing ??= (async () => {
+        try {
+            await observer.finish(complete && !observationFailed);
+        } catch (error) {
+            fail(error);
+        }
+    })();
+
+    if (!reader) {
+        c.executionCtx.waitUntil(finish(true).then(() => tracker.complete()));
         return response;
     }
-    const reader = response.body.getReader();
-    const observed = new TransformStream<Uint8Array, Uint8Array>();
-    const writer = observed.writable.getWriter();
-    let observing = true;
-    let acknowledgeChunk: (() => void) | undefined;
-    let finishForwarding!: () => void;
-    const forwarded = new Promise<void>(resolve => { finishForwarding = resolve; });
-    const init = { status: response.status, statusText: response.statusText, headers: response.headers };
-    const observation = readUsage(new Response(observed.readable, init),
-        observationBarrier === "chunk" ? () => acknowledgeChunk?.() : undefined);
-    if (observationBarrier === "chunk") {
-        const stopObserving = () => {
-            observing = false;
-            acknowledgeChunk?.();
-        };
-        void observation.then(stopObserving, stopObserving);
-    }
-    c.executionCtx.waitUntil(finishUsage(observation, tracker, forwarded));
-    const clientBody = new ReadableStream<Uint8Array>({
+
+    // Pull exactly once per client read. Only response affinity can delay a data chunk.
+    let forwarded!: () => void;
+    const drained = new Promise<void>(resolve => { forwarded = resolve; });
+    c.executionCtx.waitUntil(drained.then(() => tracker.complete()));
+    const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
             try {
                 const { done, value } = await reader.read();
-                if (observing) {
+                if (cancelled) return;
+                if (done) {
+                    await finish(true);
+                    if (!cancelled) controller.close();
+                    forwarded();
+                    return;
+                }
+                if (!observationFailed && observer.write) {
                     try {
-                        if (done) await writer.close();
-                        else if (observationBarrier === "chunk") {
-                            const acknowledged = new Promise<void>(resolve => { acknowledgeChunk = resolve; });
-                            await writer.write(value);
-                            await acknowledged;
-                            acknowledgeChunk = undefined;
-                        } else await writer.write(value);
-                    } catch {
-                        observing = false;
+                        const pending = observer.write(value);
+                        if (pending) {
+                            observing = pending.catch(fail);
+                            await observing;
+                            observing = undefined;
+                        }
+                    } catch (error) {
+                        fail(error);
                     }
                 }
-                if (done) {
-                    if (observationBarrier) await observation.catch(() => {});
-                    controller.close();
-                    finishForwarding();
-                }
-                else controller.enqueue(value);
+                if (cancelled) return;
+                tracker.flushChunk();
+                controller.enqueue(value);
             } catch (error) {
                 tracker.fail();
-                await writer.abort(error).catch(() => {});
                 controller.error(error);
-                finishForwarding();
+                await finish(false);
+                forwarded();
             }
         },
         async cancel(reason) {
+            cancelled = true;
             tracker.fail();
             try {
-                await Promise.all([
-                    reader.cancel(reason),
-                    writer.abort(reason ?? new Error("Client cancelled response")).catch(() => {}),
-                ]);
+                await reader.cancel(reason);
             } finally {
-                finishForwarding();
+                // A pending Responses binding can precede real usage in the same chunk.
+                if (observing) await observing;
+                await finish(false);
+                forwarded();
             }
         },
     }, { highWaterMark: 0 });
-    return new Response(clientBody, init);
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 };

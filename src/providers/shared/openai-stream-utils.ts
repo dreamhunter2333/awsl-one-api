@@ -1,33 +1,33 @@
-import { readObservedJson } from "./json-observer"
+import { observeJson } from "./json-observer"
 import { normalizeUsage, OpenAIResponsesUsage } from "./usage-utils"
-import { readSse } from "./sse"
-import { mediaType, drainResponse } from "./transport"
+import { observeSse } from "./sse"
+import { BodyObserver, mediaType, isEventStream } from "./transport"
 
-export const checkoutUsageData = async (
-    tracker: UsageTracker,
-    response: Response,
-): Promise<void> => {
-    if (mediaType(response) !== "application/json") return drainResponse(response)
-    const res = await readObservedJson<{ usage?: OpenAIResponsesUsage; error?: unknown }>(response, ["error", "usage"])
-    if (res.error) { tracker.fail(); return }
-    const usage = normalizeUsage(res.usage)
-    if (usage) await tracker.save(usage)
-}
-
-export const handleStreamResponse = async (
-    stream: ReadableStream<Uint8Array> | undefined,
-    tracker: UsageTracker
-): Promise<void> => {
-    let usage: Usage | null = null
-    let completed = false
-    try {
-        completed = await readSse(stream, event => {
+export const observeOpenAI = (response: Response, tracker: UsageTracker): BodyObserver => {
+    if (isEventStream(response)) {
+        let usage: Usage | null = null
+        return observeSse(event => {
             if (event.type === "error" || event.error) tracker.fail()
-            const next = normalizeUsage(event.usage)
-            if (next) usage = next
-        })
-    } finally {
-        if (!completed) tracker.fail()
-        if (usage) await tracker.save(usage)
+            if (Array.isArray(event.choices)) {
+                for (const choice of event.choices) {
+                    const delta = choice?.delta
+                    const tools = delta?.tool_calls
+                    if (delta?.content || (Array.isArray(tools) && tools.some(tool => tool?.function?.arguments))) {
+                        tracker.output()
+                        break
+                    }
+                }
+            }
+            usage = normalizeUsage(event.usage) ?? usage
+        }, done => {
+            if (!done) tracker.fail()
+            if (usage) return tracker.save(usage)
+        }, ["type", "error", "usage", "choices"])
     }
+    if (mediaType(response) !== "application/json") return { finish() {} }
+    return observeJson<{ usage?: OpenAIResponsesUsage; error?: unknown }>(["error", "usage"], res => {
+        if (res.error) return tracker.fail()
+        const usage = normalizeUsage(res.usage)
+        if (usage) return tracker.save(usage)
+    })
 }

@@ -37,6 +37,8 @@ type ModelPricing = import("./src/schemas").ModelPricing;
 type Usage = import("./src/cost").Usage;
 
 type UsageTracker = {
+    output: () => void;
+    flushChunk: () => void;
     save: (usage: Usage, estimated?: boolean) => Promise<void>;
     complete: () => Promise<void>;
     fail: () => void;

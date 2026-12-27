@@ -21,7 +21,7 @@ test('local Hono and SQLite benchmark', async t => {
   prices['test-*'] = price;
   global.fetch = async () => chatResponse();
   const small = await fixture(t);
-  const large = await fixture(t, Array.from({ length: 250 }, () => config('openai', { supported_models: ['test-*'] })), prices);
+  const large = await fixture(t, Array.from({ length: 250 }, (_, i) => config('openai', { name: 'channel-' + i, api_key: 'mock-' + i, supported_models: ['test-*'] })), prices);
   const models = await fixture(t, [config('openai', {
     supported_models: Array.from({ length: 3000 }, (_, i) => 'test-' + i),
   })], prices);
@@ -71,4 +71,47 @@ test('local billing report and filtered first page with 10,000 events', async t 
   await measure('单频道明细 · 有索引', 50, events);
   env.sqlite.exec('DROP INDEX billing_event_channel; DROP INDEX billing_event_time');
   await measure('单频道明细 · 无索引', 50, events);
+});
+
+test('concurrent streams with separate upstream chunks', async t => {
+  const concurrency = 8;
+  const chunks = 256;
+  for (const responses of [false, true]) {
+    const env = await fixture(t, [config(responses ? 'openai-responses' : 'openai')]);
+    const path = responses ? '/v1/responses' : '/v1/chat/completions';
+    const delta = responses ? { type: 'response.output_text.delta', delta: 'hello' } : { choices: [{ delta: { content: 'hello' } }] };
+    const usage = { prompt_tokens: 10, completion_tokens: chunks };
+    const terminal = responses ? { type: 'response.completed', response: { id: 'bench', usage } } : { usage };
+    const part = new TextEncoder().encode('data: ' + JSON.stringify(delta) + '\n\n');
+    const tail = new TextEncoder().encode(sse([terminal]));
+    const expected = new TextDecoder().decode(part).repeat(chunks) + new TextDecoder().decode(tail);
+    global.fetch = async () => {
+      let i = 0;
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (i++ < chunks) return controller.enqueue(part);
+          controller.enqueue(tail);
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const one = async () => {
+      const response = await proxy(env, { model: 'test-model', stream: true }, path);
+      assert.equal(response.status, 200);
+      assert.equal(response.text, expected);
+    };
+    const batch = () => Promise.all(Array.from({ length: concurrency }, one));
+    for (let i = 0; i < 5; i++) await batch();
+    const times = [];
+    const begin = performance.now();
+    for (let i = 0; i < 50; i++) {
+      const start = performance.now();
+      await batch();
+      times.push(performance.now() - start);
+    }
+    const rate = concurrency * times.length * 1000 / (performance.now() - begin);
+    times.sort((a, b) => a - b);
+    console.log(path, '8 并发 × 256 块', rate.toFixed(1), 'req/s, batch p50/p95 ms', times[24].toFixed(2), times[47].toFixed(2));
+    assert.equal(env.sqlite.prepare('SELECT usage FROM api_token').get().usage, 55 * concurrency * (10 + 2 * chunks));
+  }
 });

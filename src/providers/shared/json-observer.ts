@@ -1,3 +1,5 @@
+import type { BodyObserver } from "./transport";
+
 const MAX_FIELD_SIZE = 256 * 1024;
 export type JsonField = string | { name: string; fields: readonly string[] };
 
@@ -114,33 +116,29 @@ export class JsonFields {
     }
 }
 
-export const readObservedJson = async <T>(response: Response, fields: readonly string[], keepBody = false): Promise<T> => {
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Missing upstream JSON body");
+export const observeJson = <T>(
+    fields: readonly string[], onBody: (body: T) => void | Promise<void>, keepBody = false,
+): BodyObserver => {
     const decoder = new TextDecoder();
     let projection = keepBody ? undefined : new JsonFields(fields);
     let text = "";
-    try {
-        while (true) {
-            const chunk = await reader.read();
-            const decoded = chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
-            if (!projection && text.length + decoded.length > 8 * 1024 * 1024) {
-                projection = new JsonFields(fields);
-                projection.write(text);
-                text = "";
-            }
-            if (projection) projection.write(decoded);
-            else text += decoded;
-            if (chunk.done) break;
+    const append = (decoded: string) => {
+        if (!projection && text.length + decoded.length > 8 * 1024 * 1024) {
+            projection = new JsonFields(fields);
+            projection.write(text);
+            text = "";
         }
-        if (!projection) return JSON.parse(text);
-        const result = projection.finish();
-        if (!result) throw new Error("Invalid upstream JSON");
-        return result as T;
-    } catch (error) {
-        void reader.cancel().catch(() => {});
-        throw error;
-    } finally {
-        reader.releaseLock();
-    }
+        if (projection) projection.write(decoded);
+        else text += decoded;
+    };
+    return {
+        write(bytes) { append(decoder.decode(bytes, { stream: true })); },
+        finish(complete) {
+            if (!complete) return;
+            append(decoder.decode());
+            const result = projection ? projection.finish() : JSON.parse(text);
+            if (!result) throw new Error("Invalid upstream JSON");
+            return onBody(result);
+        },
+    };
 };

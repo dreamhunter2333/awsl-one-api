@@ -318,6 +318,12 @@ test('isolated local Workers runtime and D1 integration', { timeout: 180_000 }, 
     finish();
     assert.equal(await response.text(), first + ending);
     await waitUsage(type, 17);
+    const [row] = (await admin('usage/events?channel=' + type)).data.items;
+    assert.equal(row.metrics.status, 200);
+    assert.ok(row.metrics.first_token_ms >= row.metrics.headers_ms);
+    assert.ok(row.metrics.duration_ms >= row.metrics.first_token_ms);
+    assert.equal(row.metrics.tokens_per_second, undefined);
+    assert.equal(row.usage.completion_tokens, 2);
   });
 
   for (const type of ['openai-audio', 'azure-openai-audio']) await t.test(`${type} binary streams remain unbilled until body completion`, async () => {

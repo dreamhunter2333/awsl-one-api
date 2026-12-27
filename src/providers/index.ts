@@ -7,7 +7,7 @@ import { proxyRequestFor } from "../schemas";
 import { resolveChannel, selectChannels } from "./shared/channel-resolver"
 import { routes } from "./shared/provider-registry"
 import { createUsageTracker } from "../billing"
-import { buildUpstreamRequest, fetchUpstream, isRetryableStatus } from "./shared/transport"
+import { buildUpstreamRequest, fetchUpstream, forwardWithUsage, isRetryableStatus } from "./shared/transport"
 import { rememberResponseRoute, resolveResponseChannel } from "./shared/response-affinity"
 import { ModelsEndpoint } from "./models"
 
@@ -83,6 +83,7 @@ class UnifiedProxyEndpoint extends OpenAPIRoute {
     }
 
     async handle(c: Context<HonoCustomType>) {
+        const started = Date.now();
         const route = routes.get(c.req.path);
         if (!route) return c.text("Unknown route", 404);
 
@@ -99,23 +100,27 @@ class UnifiedProxyEndpoint extends OpenAPIRoute {
             return c.text(invalidPricing ? "Pricing configuration unavailable" : "No pricing configured for this model", 503);
         }
 
+        const routed = Date.now();
         for (const [index, { key, config, deployment, price }] of selected.entries()) {
             const body = { ...requestBody, model: deployment };
             try {
                 const request = buildUpstreamRequest(c.req.raw, body, config);
                 const response = await fetchUpstream(request, c.req.raw.signal);
                 if (!response.ok) {
+                    console.warn("Upstream HTTP error", { channel: key, model, status: response.status, retries: index, elapsed_ms: Date.now() - started });
                     if (!isRetryableStatus(response.status) || index === selected.length - 1) return response;
                     await response.body?.cancel();
                     continue;
                 }
-                const billing = createUsageTracker(c, tokenId, key, model, price);
+                const billing = createUsageTracker(c, tokenId, key, model, price, {
+                    started, routed, status: response.status, retries: index,
+                });
                 const remember = route.responses && requestBody.store !== false
                     ? (id: string) => rememberResponseRoute(c, tokenId, id, key, config)
                     : undefined;
-                return route.forward(c, response, billing, body, remember);
+                return forwardWithUsage(c, response, billing, route.observe(response, billing, body, remember));
             } catch (error) {
-                console.error("Upstream request failed", { channel: key, error });
+                console.error("Upstream request failed", { channel: key, model, retries: index, elapsed_ms: Date.now() - started, error });
                 return c.text(c.req.raw.signal.aborted ? "Request cancelled" : "Upstream channel request failed", 502);
             }
         }
